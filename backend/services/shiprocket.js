@@ -1,0 +1,297 @@
+const axios = require('axios');
+const Order = require('../models/Order');
+
+const SHIPROCKET_BASE = 'https://apiv2.shiprocket.in/v1/external';
+
+let _srToken = null;
+let _srTokenExpiry = null;
+let _loginInProgress = null;
+let _cachedPickupLocation = null;
+
+function cleanPhone(phone) {
+  return String(phone || '').replace(/\D/g, '').slice(-10);
+}
+
+function clearSRToken() {
+  _srToken = null;
+  _srTokenExpiry = null;
+}
+
+/**
+ * Obtain and cache Shiprocket API bearer token (23h TTL, deduplicated concurrent logins).
+ */
+async function getSRToken(forceRefresh = false) {
+  if (!forceRefresh && _srToken && _srTokenExpiry && Date.now() < _srTokenExpiry) {
+    return _srToken;
+  }
+  if (_loginInProgress) {
+    return _loginInProgress;
+  }
+
+  const email = process.env.SHIPROCKET_EMAIL;
+  const password = process.env.SHIPROCKET_PASSWORD;
+  if (!email || !password) {
+    throw new Error('SHIPROCKET_EMAIL or SHIPROCKET_PASSWORD is not configured');
+  }
+
+  _loginInProgress = axios.post(`${SHIPROCKET_BASE}/auth/login`, { email, password })
+    .then(res => {
+      _srToken = res.data.token;
+      _srTokenExpiry = Date.now() + 23 * 60 * 60 * 1000;
+      _loginInProgress = null;
+      return _srToken;
+    })
+    .catch(err => {
+      _loginInProgress = null;
+      clearSRToken();
+      const detail = err.response?.data?.message || err.message;
+      throw new Error(`Shiprocket auth failed (${err.response?.status || 'ERR'}): ${detail}`);
+    });
+
+  return _loginInProgress;
+}
+
+/**
+ * Resolve configured pickup location name, or query Shiprocket's active primary pickup location.
+ */
+async function getPickupLocation(token) {
+  if (process.env.SHIPROCKET_PICKUP_LOCATION && process.env.SHIPROCKET_PICKUP_LOCATION.trim()) {
+    return process.env.SHIPROCKET_PICKUP_LOCATION.trim();
+  }
+  if (_cachedPickupLocation) return _cachedPickupLocation;
+
+  try {
+    const res = await axios.get(`${SHIPROCKET_BASE}/settings/company/pickup`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const list = res.data?.data?.shipping_address || [];
+    const primary = list.find(a => a.is_primary_location && a.status === 1) || list.find(a => a.status === 1) || list[0];
+    if (primary?.pickup_location) {
+      _cachedPickupLocation = primary.pickup_location;
+      return _cachedPickupLocation;
+    }
+  } catch {
+    // Fall back to 'work' if pickup query fails
+  }
+  return 'work';
+}
+
+/**
+ * Parse item weight string (e.g. '250g', '1kg') into kilograms.
+ */
+function parseItemWeightKg(weight) {
+  if (!weight) return 0.25;
+  if (typeof weight === 'number') return weight > 10 ? weight / 1000 : weight;
+  const s = String(weight).trim().toLowerCase();
+  if (s.endsWith('kg')) return parseFloat(s.slice(0, -2)) || 0.5;
+  if (s.endsWith('g')) return (parseFloat(s.slice(0, -1)) || 250) / 1000;
+  const n = parseFloat(s);
+  return n > 10 ? n / 1000 : (n || 0.25);
+}
+
+/**
+ * Build and validate the Shiprocket adhoc order payload from a MongoDB Order.
+ */
+function buildShiprocketPayload(order, pickupLocation = 'work') {
+  if (!order?.orderId) throw new Error('Order ID is required');
+  const addr = order.address || {};
+  const phone = cleanPhone(addr.phone);
+  const pincode = String(addr.pincode || '').replace(/\D/g, '');
+  if (!addr.firstName || !addr.line1 || !addr.city || !addr.state) {
+    throw new Error('Incomplete delivery address for Shiprocket');
+  }
+  if (phone.length !== 10) {
+    throw new Error('Valid 10-digit customer phone is required for Shiprocket');
+  }
+  if (pincode.length !== 6) {
+    throw new Error(`Invalid 6-digit pincode for Shiprocket: "${addr.pincode || ''}"`);
+  }
+  if (!Array.isArray(order.items) || order.items.length === 0) {
+    throw new Error('Order has no items for Shiprocket');
+  }
+
+  const orderDate = new Date(order.createdAt || Date.now()).toISOString().split('T')[0];
+  const totalWeightKg = Math.max(
+    0.2,
+    Number(order.items.reduce((sum, i) => sum + parseItemWeightKg(i.weight) * (i.qty || 1), 0).toFixed(2))
+  );
+
+  return {
+    order_id:              order.orderId,
+    order_date:            orderDate,
+    pickup_location:       pickupLocation,
+    billing_customer_name: addr.firstName,
+    billing_last_name:     addr.lastName || '',
+    billing_address:       addr.line1,
+    billing_address_2:     addr.line2 || '',
+    billing_city:          addr.city,
+    billing_pincode:       pincode,
+    billing_state:         addr.state,
+    billing_country:       'India',
+    billing_email:         addr.email || process.env.SHIPROCKET_EMAIL,
+    billing_phone:         phone,
+    shipping_is_billing:   true,
+    payment_method:        order.payment?.method === 'cod' ? 'COD' : 'Prepaid',
+    sub_total:             Math.max(0, (order.subtotal || 0) - (order.discount || 0)),
+    length:                20,
+    breadth:               15,
+    height:                10,
+    weight:                totalWeightKg,
+    order_items: order.items.map((i, idx) => ({
+      name:          i.name,
+      sku:           `SKU-${i.id || i._id || idx + 1}`,
+      units:         i.qty || 1,
+      selling_price: i.price,
+      discount:      0,
+      tax:           0,
+    })),
+  };
+}
+
+/**
+ * Map Shiprocket shipment status strings to Swamy Bakery Order status enum.
+ */
+function mapShiprocketStatusToOrderStatus(srStatus) {
+  const s = String(srStatus || '').toLowerCase();
+  if (!s) return null;
+  if (s.includes('delivered') && !s.includes('undelivered')) return 'delivered';
+  if (s.includes('out for delivery')) return 'out_for_delivery';
+  if (s.includes('cancel') || s.includes('rto')) return 'cancelled';
+  if (s.includes('picked up') || s.includes('in transit') || s.includes('shipped')) return 'out_for_delivery';
+  if (s.includes('pickup scheduled') || s.includes('awb assigned')) return 'packed';
+  return null;
+}
+
+/**
+ * Idempotently synchronize an eligible confirmed MongoDB Order to Shiprocket.
+ */
+async function syncOrderToShiprocket(orderId, { force = false } = {}) {
+  const order = await Order.findOne({ orderId });
+  if (!order) {
+    const err = new Error(`Order ${orderId} not found`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  // Do not push unpaid or cancelled orders
+  if (order.status === 'pending' || order.status === 'cancelled') {
+    order.shiprocketSyncStatus = 'skipped';
+    order.shiprocketError = `Order status "${order.status}" is not eligible for Shiprocket`;
+    order.shiprocketLastSyncAt = new Date();
+    await order.save();
+    return { synced: false, skipped: true, reason: order.shiprocketError, order };
+  }
+
+  // Duplicate prevention
+  if (!force && (order.shiprocketOrderId || order.shiprocketShipmentId)) {
+    return { synced: true, duplicate: true, order };
+  }
+
+  try {
+    let token = await getSRToken();
+    const pickupLocation = await getPickupLocation(token);
+    const payload = buildShiprocketPayload(order, pickupLocation);
+
+    let res;
+    try {
+      res = await axios.post(`${SHIPROCKET_BASE}/orders/create/adhoc`, payload, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch (err) {
+      if (err.response?.status === 401) {
+        clearSRToken();
+        token = await getSRToken(true);
+        res = await axios.post(`${SHIPROCKET_BASE}/orders/create/adhoc`, payload, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    order.shiprocketOrderId = res.data?.order_id ? String(res.data.order_id) : null;
+    order.shiprocketShipmentId = res.data?.shipment_id ? String(res.data.shipment_id) : null;
+    order.awbCode = res.data?.awb_code || order.awbCode || null;
+    order.courierName = res.data?.courier_name || order.courierName || null;
+    order.shiprocketStatus = res.data?.status || 'Order Created';
+    order.shiprocketSyncStatus = 'synced';
+    order.shiprocketLastSyncAt = new Date();
+    order.shiprocketError = null;
+    await order.save();
+
+    return { synced: true, order, data: res.data };
+  } catch (err) {
+    const detail = err.response?.data?.message
+      || (err.response?.data?.errors ? JSON.stringify(err.response.data.errors) : null)
+      || err.message;
+    order.shiprocketSyncStatus = 'failed';
+    order.shiprocketLastSyncAt = new Date();
+    order.shiprocketError = String(detail).slice(0, 500);
+    await order.save();
+    return { synced: false, error: order.shiprocketError, order };
+  }
+}
+
+/**
+ * Refresh shipment/AWB/status from Shiprocket for a synced order.
+ */
+async function refreshOrderShipmentStatus(orderId) {
+  const order = await Order.findOne({ orderId });
+  if (!order) {
+    const err = new Error(`Order ${orderId} not found`);
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!order.shiprocketOrderId && !order.awbCode) {
+    const err = new Error('Order has not been synced to Shiprocket yet');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const token = await getSRToken();
+  if (order.awbCode) {
+    const r = await axios.get(`${SHIPROCKET_BASE}/courier/track/awb/${order.awbCode}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const track = r.data?.tracking_data?.shipment_track?.[0];
+    if (track) {
+      order.shiprocketStatus = track.current_status || order.shiprocketStatus;
+      order.courierName = track.courier_name || order.courierName;
+      const mapped = mapShiprocketStatusToOrderStatus(order.shiprocketStatus);
+      if (mapped) order.status = mapped;
+    }
+  } else if (order.shiprocketOrderId) {
+    const r = await axios.get(`${SHIPROCKET_BASE}/orders/show/${order.shiprocketOrderId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const srData = r.data?.data;
+    if (srData) {
+      order.shiprocketStatus = srData.status || order.shiprocketStatus;
+      const shipment = srData.shipments?.[0];
+      if (shipment) {
+        order.shiprocketShipmentId = shipment.id ? String(shipment.id) : order.shiprocketShipmentId;
+        order.awbCode = shipment.awb || order.awbCode;
+        order.courierName = shipment.courier || order.courierName;
+      }
+      const mapped = mapShiprocketStatusToOrderStatus(order.shiprocketStatus);
+      if (mapped) order.status = mapped;
+    }
+  }
+
+  order.shiprocketLastSyncAt = new Date();
+  await order.save();
+  return order;
+}
+
+module.exports = {
+  SHIPROCKET_BASE,
+  cleanPhone,
+  clearSRToken,
+  getSRToken,
+  getPickupLocation,
+  parseItemWeightKg,
+  buildShiprocketPayload,
+  mapShiprocketStatusToOrderStatus,
+  syncOrderToShiprocket,
+  refreshOrderShipmentStatus,
+};

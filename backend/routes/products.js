@@ -1,11 +1,13 @@
 // routes/products.js — MongoDB version
 const express = require('express');
 const router  = express.Router();
+const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const { auth, isAdmin } = require('../middleware/auth');
+const requireDb = require('../middleware/dbReady');
 
 // ── GET ALL PRODUCTS ─────────────────────────────────────────
-router.get('/', async (req, res) => {
+router.get('/', requireDb, async (req, res) => {
   try {
     const { category, minPrice, maxPrice, sortBy } = req.query;
     const filter = {};
@@ -33,6 +35,9 @@ router.get('/', async (req, res) => {
 // ── GET SINGLE PRODUCT ───────────────────────────────────────
 router.get('/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
     res.json({ success: true, product });
@@ -44,13 +49,21 @@ router.get('/:id', async (req, res) => {
 // ── ADD PRODUCT ──────────────────────────────────────────────
 router.post('/', auth, isAdmin, async (req, res) => {
   try {
-    const { name, category, price, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags } = req.body;
-    if (!name || !price) return res.status(400).json({ success: false, message: 'Name and price are required' });
+    const { name, category, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock } = req.body;
+    const parsedPrice = parseFloat(pricePerKg ?? price);
+    if (!name || !String(name).trim() || Number.isNaN(parsedPrice) || parsedPrice <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid name and positive price are required' });
+    }
+    const parsedStock = stock !== undefined ? parseInt(stock, 10) : 100;
+    if (Number.isNaN(parsedStock) || parsedStock < 0) {
+      return res.status(400).json({ success: false, message: 'Stock must be a non-negative integer' });
+    }
 
     const product = await Product.create({
-      name,
+      name:        String(name).trim(),
       category:    category    || 'General',
-      price:       parseFloat(price),
+      price:       parsedPrice,
+      pricePerKg:  parsedPrice,
       oldPrice:    parseFloat(oldPrice) || 0,
       weight:      weight      || '',
       badge:       badge       || '',
@@ -60,6 +73,7 @@ router.post('/', auth, isAdmin, async (req, res) => {
       description: desc || description || '',
       ingredients: ingredients || '',
       tags:        tags        || [],
+      stock:       parsedStock,
       reviews:     0,
     });
     res.status(201).json({ success: true, product });
@@ -71,22 +85,35 @@ router.post('/', auth, isAdmin, async (req, res) => {
 // ── UPDATE PRODUCT ───────────────────────────────────────────
 router.put('/:id', auth, isAdmin, async (req, res) => {
   try {
-    const { name, category, price, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+    const { name, category, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock } = req.body;
+    const parsedPrice = (pricePerKg ?? price) !== undefined ? parseFloat(pricePerKg ?? price) : undefined;
+    if (parsedPrice !== undefined && (Number.isNaN(parsedPrice) || parsedPrice <= 0)) {
+      return res.status(400).json({ success: false, message: 'Price must be a positive number' });
+    }
+    const parsedStock = stock !== undefined ? parseInt(stock, 10) : undefined;
+    if (parsedStock !== undefined && (Number.isNaN(parsedStock) || parsedStock < 0)) {
+      return res.status(400).json({ success: false, message: 'Stock must be a non-negative integer' });
+    }
+
     const updated = await Product.findByIdAndUpdate(
       req.params.id,
       {
-        ...(name        && { name }),
+        ...(name        && { name: String(name).trim() }),
         ...(category    && { category }),
-        ...(price       && { price: parseFloat(price) }),
-        ...(oldPrice !== undefined && { oldPrice: parseFloat(oldPrice) }),
+        ...(parsedPrice !== undefined && { price: parsedPrice, pricePerKg: parsedPrice }),
+        ...(oldPrice !== undefined && { oldPrice: parseFloat(oldPrice) || 0 }),
         ...(weight      !== undefined && { weight }),
         ...(badge       !== undefined && { badge }),
         ...(rating      && { rating: parseFloat(rating) }),
         ...(emoji       !== undefined && { emoji }),
         ...(image       !== undefined && { image }),
-        ...((desc || description) && { description: desc || description }),
+        ...((desc !== undefined || description !== undefined) && { description: desc ?? description }),
         ...(ingredients !== undefined && { ingredients }),
         ...(tags        && { tags }),
+        ...(parsedStock !== undefined && { stock: parsedStock }),
       },
       { new: true, runValidators: true }
     );
@@ -100,6 +127,9 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
 // ── DELETE PRODUCT ───────────────────────────────────────────
 router.delete('/:id', auth, isAdmin, async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
     const deleted = await Product.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ success: false, message: 'Product not found' });
     res.json({ success: true, message: `Product "${deleted.name}" deleted successfully` });

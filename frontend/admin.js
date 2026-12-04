@@ -73,7 +73,11 @@ async function adminLogin() {
     const data = await res.json();
 
     if (data.token) {
-      // <i class="ph ph-check-circle"></i> Store the real JWT token
+      if (data.user?.role !== 'admin') {
+        errEl.textContent = 'Access denied. Admin privileges required.';
+        errEl.style.color = 'var(--red)';
+        return;
+      }
       adminToken = data.token;
       localStorage.setItem('admin_token', adminToken);
 
@@ -144,10 +148,17 @@ async function loadDashboard() {
     '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--text2)">Loading from database...</td></tr>';
 
   try {
-    const [pRes, oRes] = await Promise.all([
-      fetch(`${API_BASE}/products`).then(r => r.json()).catch(() => ({ products: [] })),
-      fetch(`${API_BASE}/orders/all`, { headers: authHeaders() }).then(r => r.json()).catch(() => ({ orders: [] })),
+    const [pResRaw, oResRaw] = await Promise.all([
+      fetch(`${API_BASE}/products`),
+      fetch(`${API_BASE}/orders/all`, { headers: authHeaders() }),
     ]);
+    if (oResRaw.status === 401 || oResRaw.status === 403) {
+      toast('Session expired or unauthorized. Please log in again.', 'red');
+      logout();
+      return;
+    }
+    const pRes = await pResRaw.json().catch(() => ({ products: [] }));
+    const oRes = await oResRaw.json().catch(() => ({ orders: [] }));
     allProducts = pRes.products || [];
     allOrders   = oRes.orders   || [];
 
@@ -222,10 +233,12 @@ async function loadDashboard() {
 async function loadProducts() {
   try {
     const res  = await fetch(`${API_BASE}/products`);
+    if (!res.ok) throw new Error('Failed to load products');
     const data = await res.json();
     allProducts = data.products || [];
-  } catch {
-    allProducts = localProducts();
+  } catch (e) {
+    allProducts = [];
+    toast('Could not load products from database', 'red');
   }
   buildProductCatFilter();
   renderProducts(allProducts);
@@ -385,23 +398,25 @@ async function loadOrders() {
 
   try {
     const res  = await fetch(`${API_BASE}/orders/all`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) { logout(); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     allOrders = data.orders || [];
   } catch (e) {
     console.error('Orders load error:', e);
-    // Try alternate endpoint
-    try {
-      const res2 = await fetch(`${API_BASE}/orders`, { headers: authHeaders() });
-      const data2 = await res2.json();
-      allOrders = data2.orders || [];
-    } catch {
-      allOrders = [];
-      toast('Could not load orders', 'red');
-    }
+    allOrders = [];
+    toast('Could not load orders from database', 'red');
   }
 
   renderOrders(allOrders);
+}
+
+function srSyncBadge(o) {
+  const st = o.shiprocketSyncStatus || (o.shiprocketShipmentId || o.shiprocketOrderId ? 'synced' : 'pending');
+  const map = { synced: 'badge-green', failed: 'badge-red', pending: 'badge-orange', skipped: 'badge-gray' };
+  const label = { synced: 'Synced', failed: 'Failed', pending: 'Pending', skipped: 'Skipped' }[st] || st;
+  const sub = o.awbCode ? `AWB: ${o.awbCode}` : (o.shiprocketOrderId ? `SR #${o.shiprocketOrderId}` : '');
+  return `<div><span class="badge ${map[st] || 'badge-gray'}">${label}</span>${sub ? `<div style="font-size:0.7rem;color:var(--text2);margin-top:2px">${sub}</div>` : ''}</div>`;
 }
 
 function renderOrders(list) {
@@ -414,12 +429,13 @@ function renderOrders(list) {
       <td style="color:var(--orange);font-weight:700">₹${o.total || 0}</td>
       <td><span class="badge badge-gray">${(o.payment?.method || 'ONLINE').toUpperCase()}</span></td>
       <td>${statusBadge(o.status)}</td>
+      <td>${srSyncBadge(o)}</td>
       <td>${formatDate(o.createdAt || o.date)}</td>
       <td><div class="action-btns">
         <button class="icon-btn icon-btn-view" onclick="viewOrder('${o.orderId || o.id || o._id}')"><i class="ph ph-eye"></i></button>
       </div></td>
     </tr>`).join('') :
-    '<tr><td colspan="8"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No orders found in database</p></div></td></tr>';
+    '<tr><td colspan="9"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No orders found in database</p></div></td></tr>';
 }
 
 function searchOrders(q) {
@@ -466,6 +482,22 @@ function viewOrder(orderId) {
         <i class="ph ph-phone"></i> ${o.address.phone||''}
       </div>
     </div>` : ''}
+    <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem;border:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+        <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;font-weight:700">Shiprocket Fulfillment</div>
+        ${srSyncBadge(o)}
+      </div>
+      <div style="font-size:0.82rem;color:var(--text2);line-height:1.7">
+        <div>SR Order ID: <strong style="color:var(--text)">${o.shiprocketOrderId || '—'}</strong> · Shipment ID: <strong style="color:var(--text)">${o.shiprocketShipmentId || '—'}</strong></div>
+        <div>AWB: <strong style="color:var(--text)">${o.awbCode || '—'}</strong> · Courier: <strong style="color:var(--text)">${o.courierName || '—'}</strong></div>
+        <div>Shipment Status: <strong style="color:var(--text)">${o.shiprocketStatus || '—'}</strong> · Last Sync: <strong style="color:var(--text)">${o.shiprocketLastSyncAt ? formatDate(o.shiprocketLastSyncAt) : 'Never'}</strong></div>
+        ${o.shiprocketError ? `<div style="color:var(--red);margin-top:4px">Error: ${o.shiprocketError}</div>` : ''}
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        ${!(o.shiprocketOrderId || o.shiprocketShipmentId) ? `<button class="topbar-btn btn-primary" onclick="pushOrderToShiprocket('${o.orderId}')">Push to Shiprocket</button>` : ''}
+        ${(o.shiprocketOrderId || o.awbCode) ? `<button class="topbar-btn btn-ghost" onclick="refreshShiprocketStatus('${o.orderId}')">Refresh Shipment Status</button>` : ''}
+      </div>
+    </div>
     <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem">
       <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:8px">Items Ordered</div>
       ${(o.items||[]).map(i =>
@@ -525,15 +557,80 @@ async function updateOrderStatus() {
   }
 }
 
+async function pushOrderToShiprocket(orderId) {
+  try {
+    const res = await fetch(`${API_BASE}/shiprocket/sync/${orderId}`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      toast('Shiprocket sync failed: ' + (data.message || 'Unknown error'), 'red');
+    } else {
+      toast('Order synced to Shiprocket!', 'green');
+    }
+    await loadOrders();
+    viewOrder(orderId);
+  } catch (e) {
+    toast('Network error: ' + e.message, 'red');
+  }
+}
+
+async function refreshShiprocketStatus(orderId) {
+  try {
+    const res = await fetch(`${API_BASE}/shiprocket/refresh/${orderId}`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      toast('Refresh failed: ' + (data.message || 'Unknown error'), 'red');
+      return;
+    }
+    toast('Shipment status refreshed!', 'green');
+    await loadOrders();
+    viewOrder(orderId);
+  } catch (e) {
+    toast('Network error: ' + e.message, 'red');
+  }
+}
+
+async function retryFailedShiprocket() {
+  const btn = document.getElementById('retrySrBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Retrying...'; }
+  try {
+    const res = await fetch(`${API_BASE}/shiprocket/retry-failed`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      toast('Retry failed: ' + (data.message || 'Error'), 'red');
+    } else {
+      toast(`Shiprocket retry: ${data.succeeded}/${data.attempted} synced`, data.failed > 0 ? 'red' : 'green');
+    }
+    await loadOrders();
+  } catch (e) {
+    toast('Network error: ' + e.message, 'red');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Retry Failed Shiprocket'; }
+  }
+}
+
 // ============================================================
 // CUSTOMERS
 // ============================================================
 async function loadCustomers() {
   try {
     const res  = await fetch(`${API_BASE}/users`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) { logout(); return; }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     allCustomers = data.users || [];
-  } catch { allCustomers = mockCustomers(); }
+  } catch {
+    allCustomers = [];
+    toast('Could not load customers from database', 'red');
+  }
   renderCustomers(allCustomers);
 }
 
@@ -847,11 +944,11 @@ function toast(msg, type = 'default') {
 // ============================================================
 function statusBadge(status) {
   const map = {
-    confirmed:'badge-blue', preparing:'badge-orange', packed:'badge-orange',
+    pending:'badge-gray', confirmed:'badge-blue', preparing:'badge-orange', packed:'badge-orange',
     out_for_delivery:'badge-orange', delivered:'badge-green', cancelled:'badge-red'
   };
   const labels = {
-    confirmed:'Confirmed', preparing:'Preparing', packed:'Packed',
+    pending:'Pending', confirmed:'Confirmed', preparing:'Preparing', packed:'Packed',
     out_for_delivery:'Out for Delivery', delivered:'Delivered', cancelled:'Cancelled'
   };
   return `<span class="badge ${map[status]||'badge-gray'}">${labels[status]||status||'Confirmed'}</span>`;

@@ -11,7 +11,7 @@ const FALLBACK_CATEGORIES = [
   { name:'Sweets',   image:'https://images.unsplash.com/photo-1558618666-fcd25c85cd64?w=400&q=80',    count:22 },
   { name:'Namkeen',  image:'https://images.unsplash.com/photo-1618160702438-9b02ab6515c9?w=400&q=80', count:15 },
   { name:'Chips',    image:'https://images.unsplash.com/photo-1566478989037-eec170784d0b?w=400&q=80', count:10 },
-  { name:'Ladoo',    image:'https://images.unsplash.com/photo-1645177628172-a94c1f96debb?w=400&q=80', count:8  },
+  { name:'Ladoo',    image:'assets/hero-sweets.webp', count:8  },
 ];
 let CATEGORIES = [...FALLBACK_CATEGORIES];
 
@@ -48,6 +48,24 @@ let currentQty           = 1;
 let currentDetailWeight  = 250; // grams, default 250g for detail page
 let maxPrice             = 1000;
 let selectedSlot         = 'Today 2–4 PM';
+
+function safeSanitize(str) {
+  const s = String(str ?? '');
+  if (typeof DOMPurify !== 'undefined') return DOMPurify.sanitize(s);
+  return s.replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
+}
+
+function handleImgFallback(img, iconClass = 'ph-popcorn') {
+  img.style.display = 'none';
+  const parent = img.parentElement;
+  if (parent && !parent.querySelector('.img-fallback')) {
+    const fb = document.createElement('div');
+    fb.className = 'img-fallback';
+    fb.style.cssText = 'display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:2rem;color:var(--brown)';
+    fb.innerHTML = `<i class="ph ${iconClass}"></i>`;
+    parent.appendChild(fb);
+  }
+}
 
 // ============================================================
 // API HELPER
@@ -128,7 +146,7 @@ async function initHome() {
     if (data.categories && data.categories.length) {
       CATEGORIES = data.categories.map(c => ({
         name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>',
-        count: allProducts.filter(p => p.category === c.name).length || 0
+        count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length || 0
       }));
     }
   } catch {}
@@ -142,7 +160,7 @@ async function initHome() {
         : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:3.5rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
       }
       <div class="category-overlay">
-        <div class="cat-name">${DOMPurify.sanitize(c.name)}</div>
+        <div class="cat-name">${safeSanitize(c.name)}</div>
         <div class="cat-count">${c.count} item${c.count !== 1 ? 's' : ''}</div>
         <div class="cat-arrow">›</div>
       </div>
@@ -154,10 +172,10 @@ async function initHome() {
       revEl.innerHTML = REVIEWS.map(r =>
         `<div class="review-card">
           <div class="review-stars">${r.stars}</div>
-          <p class="review-text">"${DOMPurify.sanitize(r.text)}"</p>
+          <p class="review-text">"${safeSanitize(r.text)}"</p>
           <div class="reviewer">
-            <div class="reviewer-avatar">${DOMPurify.sanitize(r.initials)}</div>
-            <div><div class="reviewer-name">${DOMPurify.sanitize(r.name)}</div><div class="reviewer-location">${DOMPurify.sanitize(r.location)}</div></div>
+            <div class="reviewer-avatar">${safeSanitize(r.initials)}</div>
+            <div><div class="reviewer-name">${safeSanitize(r.name)}</div><div class="reviewer-location">${safeSanitize(r.location)}</div></div>
           </div>
         </div>`).join('');
     } else {
@@ -171,7 +189,7 @@ async function initHome() {
     const data = await apiFetch('/products');
     if (data.success && data.products && data.products.length) {
       allProducts = data.products;
-      CATEGORIES = CATEGORIES.map(c => ({ ...c, count: allProducts.filter(p => p.category === c.name).length }));
+      CATEGORIES = CATEGORIES.map(c => ({ ...c, count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length }));
       renderProductGrid('featuredProducts', data.products.slice(0, 8));
     }
   } catch (err) {
@@ -224,6 +242,12 @@ function selectCardWeight(pid, grams, btn) {
       oldPriceEl.textContent = '₹' + oldPrice;
       const offEl = document.getElementById('card-off-' + pid);
       if (offEl) { offEl.textContent = Math.round((1 - newPrice / oldPrice) * 100) + '%'; }
+      const savEl = document.getElementById('card-savings-' + pid);
+      if (savEl) {
+        const diff = Math.round(oldPrice - newPrice);
+        savEl.textContent = diff > 0 ? 'Save ₹' + diff : '';
+        savEl.style.display = diff > 0 ? 'inline-block' : 'none';
+      }
     }
   }
 }
@@ -249,7 +273,7 @@ function productCard(p) {
     <div class="product-card-img" onclick="openProduct('${pid}')">
       ${p.badge ? `<div class="product-badge">${p.badge}</div>` : ''}
       ${p.image
-        ? `<img src="${p.image}" alt="${p.name}" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML='<i class="ph ph-popcorn"></i>';" style="object-fit:cover;width:100%;height:100%;"/>`
+        ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
         : `<div class="img-fallback"><i class="ph ph-popcorn"></i></div>`}
       <div class="product-card-img-overlay"></div>
       <button class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
@@ -261,8 +285,8 @@ function productCard(p) {
         <span class="stars">${stars}</span>
         <span class="rating-count">${rating} (${p.reviews || 0})</span>
       </div>
-      <div class="product-category">${DOMPurify.sanitize(p.category)}</div>
-      <div class="product-name">${DOMPurify.sanitize(p.name)}</div>
+      <div class="product-category">${safeSanitize(p.category)}</div>
+      <div class="product-name">${safeSanitize(p.name)}</div>
       <div class="weight-selector">
         ${WEIGHT_OPTIONS.map(w =>
           '<button class="weight-btn ' + (w.grams === defaultGrams ? 'active' : '') + '"'
@@ -274,7 +298,7 @@ function productCard(p) {
         <div>
           <span class="product-price" id="card-price-${pid}">₹${displayPrice}</span>
           ${p.oldPrice ? `<span class="product-price-old" id="card-oldprice-${pid}">₹${displayOldPrice}</span>` : ''}
-          ${savings > 0 ? `<div class="product-savings">Save ₹${savings}</div>` : ''}
+          ${savings > 0 ? `<div class="product-savings" id="card-savings-${pid}">Save ₹${savings}</div>` : ''}
         </div>
         <button class="add-cart-btn" onclick="event.stopPropagation();addToCartWithWeight('${pid}')">+ Add</button>
       </div>
@@ -292,6 +316,8 @@ function renderProductGrid(elId, list) {
 // ============================================================
 // SHOP
 // ============================================================
+let _pendingCategoryFilter = null;
+
 async function renderShop() {
   try {
     const res = await fetch(`${API_BASE}/categories`);
@@ -305,17 +331,22 @@ async function renderShop() {
   if (catFiltersEl) {
     catFiltersEl.innerHTML = CATEGORIES.map(c =>
       `<div class="filter-option">
-        <input type="checkbox" id="cat_${c.name}" checked onchange="applyFilters()"/>
+        <input type="checkbox" id="cat_${c.name}" ${(!_pendingCategoryFilter || _pendingCategoryFilter === c.name) ? 'checked' : ''} onchange="applyFilters()"/>
         <label for="cat_${c.name}">${c.name}</label>
       </div>`).join('');
   }
-
 
   try {
     const data = await apiFetch('/products');
     if (data.success && data.products) {
       allProducts = data.products;
-      shopProductsFiltered = [...data.products];
+      if (_pendingCategoryFilter) {
+        const target = _pendingCategoryFilter.toLowerCase();
+        shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
+        _pendingCategoryFilter = null;
+      } else {
+        shopProductsFiltered = [...data.products];
+      }
       renderShopGrid();
     }
   } catch (err) {
@@ -330,8 +361,8 @@ function renderShopGrid() {
 }
 
 function applyFilters() {
-  const checkedCats = [...document.querySelectorAll('[id^="cat_"]:checked')].map(el => el.id.replace('cat_',''));
-  shopProductsFiltered = allProducts.filter(p => checkedCats.includes(p.category) && p.price <= maxPrice);
+  const checkedCats = [...document.querySelectorAll('[id^="cat_"]:checked')].map(el => el.id.replace('cat_','').toLowerCase());
+  shopProductsFiltered = allProducts.filter(p => checkedCats.includes((p.category || '').toLowerCase()) && p.price <= maxPrice);
   renderShopGrid();
 }
 
@@ -360,7 +391,8 @@ function setCategoryFilter(cat, btnElement) {
   if (cat === 'All') {
     shopProductsFiltered = allProducts.filter(p => p.price <= maxPrice);
   } else {
-    shopProductsFiltered = allProducts.filter(p => p.category === cat && p.price <= maxPrice);
+    const target = cat.toLowerCase();
+    shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
   }
   renderShopGrid();
 }
@@ -379,11 +411,8 @@ function searchProducts(query) {
 }
 
 function filterByCategory(cat) {
+  _pendingCategoryFilter = cat;
   navigate('shop');
-  setTimeout(() => {
-    shopProductsFiltered = allProducts.filter(p => p.category === cat);
-    renderShopGrid();
-  }, 100);
 }
 
 // ============================================================
@@ -425,11 +454,30 @@ async function openProduct(pid, opts = {}) {
 
   // Image
   const mainImg = document.getElementById('pdpMainImg');
-  if (p.image) {
-    mainImg.src = p.image;
-    mainImg.onerror = function() { this.src=''; this.parentElement.innerHTML='<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)"><i class="ph ph-popcorn"></i></div>'; };
-  } else {
-    mainImg.parentElement.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)"><i class="ph ph-popcorn"></i></div>';
+  if (mainImg) {
+    const fallbackEl = mainImg.parentElement.querySelector('.pdp-img-fallback');
+    if (fallbackEl) fallbackEl.remove();
+    if (p.image) {
+      mainImg.style.display = 'block';
+      mainImg.src = p.image;
+      mainImg.onerror = function() {
+        this.style.display = 'none';
+        if (!this.parentElement.querySelector('.pdp-img-fallback')) {
+          const fb = document.createElement('div');
+          fb.className = 'pdp-img-fallback';
+          fb.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)';
+          fb.innerHTML = '<i class="ph ph-popcorn"></i>';
+          this.parentElement.appendChild(fb);
+        }
+      };
+    } else {
+      mainImg.style.display = 'none';
+      const fb = document.createElement('div');
+      fb.className = 'pdp-img-fallback';
+      fb.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)';
+      fb.innerHTML = '<i class="ph ph-popcorn"></i>';
+      mainImg.parentElement.appendChild(fb);
+    }
   }
 
   // Info
@@ -568,12 +616,17 @@ function findProduct(pid) {
 
 function addToCart(pid, qty = 1, weightGrams = 250) {
   const p = findProduct(pid);
+  if (p && p.stock !== undefined && p.stock <= 0) {
+    showToast('Sorry, this item is currently out of stock');
+    return;
+  }
   const pricePerKg = p ? getProductPricePerKg(p) : 0;
   const computedPrice = getPriceByWeight(pricePerKg, weightGrams);
   const key = String(pid) + '_' + weightGrams;
+  const maxAllowed = p && p.stock !== undefined ? Math.min(10, p.stock) : 10;
   const existing = cart.find(c => c.key === key);
-  if (existing) existing.qty = Math.min(10, existing.qty + qty);
-  else cart.push({ key, id: String(pid), weight: weightGrams, price: computedPrice, qty });
+  if (existing) existing.qty = Math.min(maxAllowed, existing.qty + qty);
+  else cart.push({ key, id: String(pid), weight: weightGrams, price: computedPrice, qty: Math.min(maxAllowed, qty) });
   saveCart();
   showToast('Added to cart! <i class="ph ph-shopping-cart"></i>');
 }
@@ -631,7 +684,7 @@ function renderCart() {
         if (!p) return '';
         return `<div class="cart-item">
           <div class="cart-item-img">
-            ${p.image ? `<img src="${p.image}" alt="${p.name}" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML='<i class="ph ph-popcorn"></i>';this.parentElement.style.display='flex';this.parentElement.style.alignItems='center';this.parentElement.style.justifyContent='center';this.parentElement.style.fontSize='2rem';"/>` : '<div style="display:flex;align-items:center;justify-content:center;font-size:2rem;width:100%;height:100%"><i class="ph ph-popcorn"></i></div>'}
+            ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="display:flex;align-items:center;justify-content:center;font-size:2rem;width:100%;height:100%"><i class="ph ph-popcorn"></i></div>'}
           </div>
           <div class="cart-item-info">
             <div class="cart-item-name">${p.name}</div>
@@ -666,23 +719,29 @@ function renderCart() {
 async function applyPromo() {
   const code = document.getElementById('promoInput')?.value.trim().toUpperCase();
   if (!code) { showToast('Please enter a promo code'); return; }
-  let coupons = [];
-  try {
-    const res = await fetch(`${API_BASE}/coupons`);
-    const data = await res.json();
-    coupons = data.coupons || [];
-  } catch {
-    try { coupons = JSON.parse(localStorage.getItem('admin_coupons') || '[]'); } catch {}
-  }
-  const coupon = coupons.find(c => c.code === code && c.active !== false);
-  if (!coupon) { showToast('<i class="ph ph-x-circle"></i> Invalid or expired promo code'); return; }
   const { subtotal } = getCartTotals();
-  if (coupon.min && subtotal < coupon.min) { showToast(`Minimum order ₹${coupon.min} required for ${code}`); return; }
-  const discount = coupon.type === 'percent'
-    ? Math.round(subtotal * coupon.discount / 100)
-    : Math.min(coupon.discount, subtotal);
-  appliedCoupon = { code, discount };
-  showToast(`<i class="ph ph-check-circle"></i> ${code} applied! You save ₹${discount}`);
+  try {
+    const res = await fetch(`${API_BASE}/coupons/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, subtotal }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(`<i class="ph ph-x-circle"></i> ${data.message || 'Invalid or expired promo code'}`);
+      return;
+    }
+    appliedCoupon = { code: data.code, discount: data.discount };
+    showToast(`<i class="ph ph-check-circle"></i> ${data.code} applied! You save ₹${data.discount}`);
+    renderCart();
+  } catch {
+    showToast('Could not validate promo code');
+  }
+}
+
+function removeCoupon() {
+  appliedCoupon = null;
+  showToast('Promo code removed');
   renderCart();
 }
 
@@ -712,7 +771,7 @@ async function loadActiveCouponBanner() {
 // ============================================================
 function renderCheckout() {
   if (cart.length === 0) { navigate('shop'); return; }
-  const { subtotal, delivery, total } = getCartTotals();
+  const { subtotal, delivery, discount, total } = getCartTotals();
   document.getElementById('checkoutLayout').innerHTML = `
     <div>
       <div class="form-card">
@@ -760,6 +819,7 @@ function renderCheckout() {
       }).join('')}
       <div style="border-top:1px solid var(--cream2);padding-top:0.8rem;margin-top:0.5rem">
         <div class="summary-row"><span>Subtotal</span><span>₹${subtotal}</span></div>
+        ${discount > 0 ? `<div class="summary-row" style="color:green;font-weight:600"><span>Discount (${appliedCoupon.code})</span><span>−₹${discount}</span></div>` : ''}
         <div class="summary-row"><span>Delivery</span><span>${delivery===0?'<span style="color:green;font-weight:600">FREE</span>':'₹'+delivery}</span></div>
         <div class="summary-row total"><span>Total to Pay</span><span>₹${total}</span></div>
       </div>
@@ -818,7 +878,8 @@ async function openRazorpay(amount, addr) {
     const orderData = {
       items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
       address: addr,
-      deliverySlot: selectedSlot
+      deliverySlot: selectedSlot,
+      couponCode: appliedCoupon ? appliedCoupon.code : null
     };
 
     const res = await apiFetch('/payments/create-order', {
@@ -832,44 +893,54 @@ async function openRazorpay(amount, addr) {
 
     const options = {
       key: res.razorpayKeyId || RAZORPAY_KEY,
-      amount: total * 100,
+      amount: (res.amount || total) * 100,
       currency: 'INR',
       name: 'Swamy Bakery',
       description: 'Snacks Order',
       order_id: res.razorpayOrderId,
       handler: async (response) => {
         showToast('Payment successful! Verifying...');
-        // The webhook handles background confirmation, but we verify here for fast UI updates
-        const verifyRes = await apiFetch('/orders', {
-          method: 'POST',
-          body: JSON.stringify({
-            payment: {
-              method: 'online',
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_signature: response.razorpay_signature
-            },
-            mongoOrderId: res.mongoOrderId
-          })
-        });
-        
-        cart = []; saveCart();
-        navigate('order-success');
-        setTimeout(() => renderOrderSuccess(verifyRes.order || { id: res.mongoOrderId, status: 'confirmed' }), 100);
+        try {
+          const verifyRes = await apiFetch('/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              payment: {
+                method: 'online',
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_signature: response.razorpay_signature
+              },
+              mongoOrderId: res.mongoOrderId
+            })
+          });
+          const placedOrder = verifyRes.order || { orderId: res.mongoOrderId, status: 'confirmed', address: addr, total };
+          const savedId = placedOrder.id || placedOrder.orderId || res.mongoOrderId;
+          if (savedId) {
+            localStorage.setItem('swamy_last_order', String(savedId));
+            localStorage.setItem('swamy_last_order_data', JSON.stringify(placedOrder));
+            addToLocalOrderHistory(placedOrder);
+          }
+          cart = []; appliedCoupon = null; saveCart();
+          navigate('order-success');
+          setTimeout(() => renderOrderSuccess(placedOrder), 100);
+        } catch (vErr) {
+          showToast('Verification error: ' + vErr.message);
+          if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
+        }
       },
       prefill: { name: addr.firstName + ' ' + addr.lastName, email: addr.email, contact: addr.phone },
-      theme: { color: '#E8763A' },
+      theme: { color: '#D9480F' },
       modal: { 
         ondismiss: () => {
           showToast('Payment cancelled. Order saved as Pending.');
-          if (btn) { btn.disabled = false; btn.textContent = 'Place Order →'; }
+          if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
         } 
       },
     };
     new Razorpay(options).open();
   } catch (err) {
     showToast('Payment Error: ' + err.message);
-    if (btn) { btn.disabled = false; btn.textContent = 'Place Order →'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + amount; }
   }
 }
 
@@ -946,14 +1017,16 @@ async function renderMyOrders() {
     renderOrderListHTML(listEl, orders);
   }
 
-  try {
-    const data = await apiFetch('/orders/my-orders');
-    if (data.success && data.orders) {
-      orders = data.orders;
-      renderOrderListHTML(listEl, orders);
+  if (authToken) {
+    try {
+      const data = await apiFetch('/orders/my-orders');
+      if (data.success && data.orders) {
+        orders = data.orders;
+        renderOrderListHTML(listEl, orders);
+      }
+    } catch (err) {
+      console.warn('Backend fetch failed for orders, using local history');
     }
-  } catch (err) {
-    console.warn('Backend fetch failed for orders, using local history');
   }
 
   if (orders.length === 0) {
@@ -969,12 +1042,12 @@ function renderOrderListHTML(listEl, orders) {
     const thumb = firstItem?.image || '';
     const status = o.status || 'confirmed';
     const statusClass = 'status-' + status;
-    const statusLabel = {confirmed:'Confirmed',preparing:'Preparing',packed:'Packed',shipped:'Out for Delivery',delivered:'Delivered'}[status] || status;
+    const statusLabel = {pending:'Pending',confirmed:'Confirmed',preparing:'Preparing',packed:'Packed',out_for_delivery:'Out for Delivery',shipped:'Out for Delivery',delivered:'Delivered',cancelled:'Cancelled'}[status] || status;
     const dateStr = o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}) : 'Recent';
     return `
       <div class="order-row" onclick="openOrderDetail('${orderId}')">
         <div class="order-row-thumb">
-          ${thumb ? `<img src="${thumb}" alt="Order" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML='<i class="ph ph-popcorn"></i>';this.parentElement.style.display='flex';this.parentElement.style.alignItems='center';this.parentElement.style.justifyContent='center';this.parentElement.style.fontSize='1.5rem';"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.5rem"><i class="ph ph-popcorn"></i></div>'}
+          ${thumb ? `<img src="${thumb}" alt="Order" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.5rem"><i class="ph ph-popcorn"></i></div>'}
         </div>
         <div class="order-row-info">
           <div class="order-row-id">Order #${orderId}</div>
@@ -1002,14 +1075,21 @@ async function openOrderDetail(orderId) {
   window.scrollTo(0, 0);
   const contentEl = document.getElementById('myOrdersDetailContent');
   contentEl.innerHTML = `<div style="text-align:center;padding:3rem"><div class="spinner" style="border-top-color:var(--orange);border-color:var(--cream2);width:28px;height:28px;margin:0 auto 1rem"></div><p style="color:var(--text2)">Loading order details...</p></div>`;
+  const history = getLocalOrderHistory();
+  const cachedMatch = history.find(o => String(o.id || o.orderId) === String(orderId)) || null;
   let order = null;
   try {
-    const data = await apiFetch('/orders/' + orderId);
+    let qs = '';
+    if (!authToken && cachedMatch?.address?.phone) {
+      qs = '?phone=' + encodeURIComponent(cachedMatch.address.phone);
+    } else if (!authToken && cachedMatch?.address?.email) {
+      qs = '?email=' + encodeURIComponent(cachedMatch.address.email);
+    }
+    const data = await apiFetch('/orders/' + orderId + qs);
     if (data.success) order = data.order;
   } catch {}
   if (!order) {
-    const history = getLocalOrderHistory();
-    order = history.find(o => String(o.id || o.orderId) === String(orderId)) || null;
+    order = cachedMatch;
     if (!order) {
       try {
         const cached = JSON.parse(localStorage.getItem('swamy_last_order_data') || 'null');
@@ -1023,7 +1103,7 @@ async function openOrderDetail(orderId) {
 
 function renderOrderDetailHTML(o) {
   const orderId = o.id || o.orderId || '—';
-  const statusSteps = ['confirmed','preparing','packed','shipped','delivered'];
+  const statusSteps = ['confirmed','preparing','packed','out_for_delivery','delivered'];
   const stepEmojis  = ['<i class="ph ph-check-circle"></i>','<i class="ph ph-chef-hat"></i>','<i class="ph ph-package"></i>','<i class="ph ph-truck"></i>','<i class="ph ph-house"></i>'];
   const stepLabels  = ['Order Confirmed','Preparing','Packed','Out for Delivery','Delivered'];
   const stepTimes   = ['Received','~30 min','~1 hr','~2 hrs','Done'];
@@ -1077,7 +1157,7 @@ function renderOrderSuccess(order) {
   const est = order.estimatedDelivery
     ? new Date(order.estimatedDelivery).toLocaleString('en-IN', { weekday:'short', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })
     : 'Today by 6 PM';
-  const statusSteps = ['confirmed','preparing','packed','shipped','delivered'];
+  const statusSteps = ['confirmed','preparing','packed','out_for_delivery','delivered'];
   const stepEmojis  = ['<i class="ph ph-check-circle"></i>','<i class="ph ph-chef-hat"></i>','<i class="ph ph-package"></i>','<i class="ph ph-truck"></i>','<i class="ph ph-house"></i>'];
   const stepLabels  = ['Order Confirmed','Preparing in Kitchen','Packed & Ready','Out for Delivery','Delivered'];
   const currentIdx  = statusSteps.indexOf(order.status || 'confirmed');
@@ -1270,7 +1350,9 @@ async function submitSignup() {
 // ============================================================
 function showToast(msg) {
   const toast = document.getElementById('toast');
-  toast.textContent = msg; toast.classList.add('show');
+  if (!toast) return;
+  toast.innerHTML = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(msg) : msg;
+  toast.classList.add('show');
   setTimeout(() => toast.classList.remove('show'), 2800);
 }
 

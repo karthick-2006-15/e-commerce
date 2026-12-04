@@ -5,17 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>Swamy Bakery — Freshly Baked Happiness, Delivered</title>
 <meta name="description" content="Swamy Bakery — Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000."/>
-<meta name="theme-color" content="#4A2C0F"/>
+<meta name="theme-color" content="#1F2A44"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@300;400;500;600;700&family=Cormorant+Garamond:ital,wght@1,600&display=swap" rel="stylesheet"/>
-<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css">
-  <script src="https://unpkg.com/@phosphor-icons/web"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
+<link rel="preload" as="image" href="/assets/hero-snacks-mobile.webp" media="(max-width: 640px)" fetchpriority="high"/>
+<link rel="preload" as="image" href="/assets/hero-snacks.webp" media="(min-width: 641px)" fetchpriority="high"/>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
+<noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
+<script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<link rel="stylesheet" href="/styles.css?v=2">
+  <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
 
   <!-- SEO Canonical -->
   <link rel="canonical" href="https://swamybakery.in" />
+
+  <!-- Organization Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Bakery",
+    "name": "Swamy Bakery",
+    "url": "https://swamybakery.in",
+    "logo": "https://swamybakery.in/logo.webp",
+    "foundingDate": "2000",
+    "telephone": "+91-9080729355",
+    "email": "swamybakery3@gmail.com",
+    "address": {
+      "@type": "PostalAddress",
+      "addressLocality": "Kanyakumari",
+      "addressRegion": "Tamil Nadu",
+      "postalCode": "629802",
+      "addressCountry": "IN"
+    }
+  }
+  </script>
 
   <!-- Open Graph Meta Tags -->
   <meta property="og:title" content="Swamy Bakery — Freshly Baked Happiness, Delivered" />
@@ -35,7 +59,7 @@
 
 <!-- STICKY BOTTOM BAR (mobile only) -->
 <div class="sticky-bottom-bar" id="stickyBar">
-  <button class="sbb-cart" aria-label="View Cart" onclick="navigate('cart')">
+  <button class="sbb-cart" onclick="navigate('cart')">
     <svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 01-8 0"/></svg>
     Cart
     <span class="sbb-cart-badge" id="sbbBadge">0</span>
@@ -46,15 +70,15 @@
 <nav class="nav" id="mainNav">
   <div class="nav-inner">
     <div class="nav-logo" onclick="navigate('home')">
-      <img src="logo.png" alt="Swamy Bakery" class="nav-logo-icon" style="background:white; border-radius:8px; object-fit:contain; padding:2px;" />
+      <img src="logo.webp" alt="Swamy Bakery" width="44" height="44" class="nav-logo-icon" style="background:white; border-radius:8px; object-fit:contain; padding:2px;" />
       <div class="nav-logo-text">Swamy Bakery<span>Est. 2000 · Kanyakumari</span></div>
     </div>
     <ul class="nav-links">
-      <li><a onclick="navigate('home')" id="nav-home">Home</a></li>
-      <li><a onclick="navigate('shop')" id="nav-shop">Shop</a></li>
-      <li><a onclick="navigate('about')" id="nav-about">About Us</a></li>
-      <li><a onclick="navigate('contact')" id="nav-contact">Contact</a></li>
-      <li><a onclick="navigate('myorders')" id="nav-myorders">My Orders</a></li>
+      <li><a href="#home" onclick="navigate('home');return false;" id="nav-home" class="active">Home</a></li>
+      <li><a href="#shop" onclick="navigate('shop');return false;" id="nav-shop">Shop</a></li>
+      <li><a href="#about" onclick="navigate('about');return false;" id="nav-about">About Us</a></li>
+      <li><a href="#contact" onclick="navigate('contact');return false;" id="nav-contact">Contact</a></li>
+      <li><a href="#myorders" onclick="navigate('myorders');return false;" id="nav-myorders">My Orders</a></li>
     </ul>
     <div class="nav-actions">
       <div class="nav-icon-btn" onclick="handleLoginClick()" title="Login / My Account" id="loginBtn">
@@ -73,20 +97,21 @@
 </nav>
 
 <div class="mobile-menu" id="mobileMenu">
-  <a onclick="navigate('home');closeMobileMenu()"><i class="ph ph-house"></i> Home</a>
-  <a onclick="navigate('shop');closeMobileMenu()"><i class="ph ph-shopping-cart"></i> Shop</a>
-  <a onclick="navigate('about');closeMobileMenu()"><i class="ph ph-book-open"></i> About Us</a>
-  <a onclick="navigate('contact');closeMobileMenu()"><i class="ph ph-phone"></i> Contact</a>
-  <a onclick="navigate('myorders');closeMobileMenu()"><i class="ph ph-package"></i> My Orders</a>
-  <a onclick="handleLoginClick();closeMobileMenu()"><i class="ph ph-user"></i> Login / Sign Up</a>
+  <a href="#home" onclick="navigate('home');closeMobileMenu();return false;"><i class="ph ph-house"></i> Home</a>
+  <a href="#shop" onclick="navigate('shop');closeMobileMenu();return false;"><i class="ph ph-shopping-cart"></i> Shop</a>
+  <a href="#about" onclick="navigate('about');closeMobileMenu();return false;"><i class="ph ph-book-open"></i> About Us</a>
+  <a href="#contact" onclick="navigate('contact');closeMobileMenu();return false;"><i class="ph ph-phone"></i> Contact</a>
+  <a href="#myorders" onclick="navigate('myorders');closeMobileMenu();return false;"><i class="ph ph-package"></i> My Orders</a>
+  <a href="#login" onclick="handleLoginClick();closeMobileMenu();return false;"><i class="ph ph-user"></i> Login / Sign Up</a>
 </div>
 
 <!-- HOME -->
+<main id="mainContent">
 <div class="page active" id="page-home">
   <section class="hero-carousel" id="heroCarousel">
     <div class="hero-slides" id="heroSlides">
       <!-- Slide 1 -->
-      <div class="hero-slide active" style="background-image: url('assets/hero-snacks.png');">
+      <div class="hero-slide hero-slide-primary active" style="background-image: url('assets/hero-snacks.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Fresh Homemade Snacks Delivered Across India</h1>
@@ -98,7 +123,7 @@
         </div>
       </div>
       <!-- Slide 2 -->
-      <div class="hero-slide" style="background-image: url('assets/hero-sweets.png');">
+      <div class="hero-slide" style="background-image: url('assets/hero-sweets.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Traditional Sweets</h1>
@@ -109,7 +134,7 @@
         </div>
       </div>
       <!-- Slide 3 -->
-      <div class="hero-slide" style="background-image: url('assets/hero-bakery.png');">
+      <div class="hero-slide" style="background-image: url('assets/hero-bakery.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Madras Mixture & Murukku</h1>
@@ -120,7 +145,7 @@
         </div>
       </div>
       <!-- Slide 4 -->
-      <div class="hero-slide" style="background-image: url('assets/hero_banana_chips.png');">
+      <div class="hero-slide" style="background-image: url('assets/hero_banana_chips.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Kanniyakumari Banana Chips</h1>
@@ -504,7 +529,7 @@
 
 <!-- ORDER SUCCESS -->
 <div class="page" id="page-order-success">
-  <div style="background:linear-gradient(135deg,var(--brown) 0%,#5E3018 100%);padding:3rem 2rem;text-align:center;position:relative;overflow:hidden">
+  <div style="background:linear-gradient(135deg,var(--color-primary) 0%,var(--brown2) 100%);padding:3rem 2rem;text-align:center;position:relative;overflow:hidden">
     <div style="position:absolute;inset:0;background:radial-gradient(ellipse 60% 80% at 50% 0%,rgba(212,160,67,0.15) 0%,transparent 60%);pointer-events:none"></div>
     <div style="font-size:4rem;margin-bottom:1rem;position:relative"><i class="ph ph-confetti"></i></div>
     <h2 style="font-size:2rem;color:var(--cream);margin-bottom:0.5rem;position:relative">Order Confirmed!</h2>
@@ -526,9 +551,9 @@
         </div>
         <p>Freshly made snacks, delivered to your door since 2000. Pure ingredients. Pure love.</p>
       </div>
-      <div class="footer-col"><h4>Quick Links</h4><ul class="footer-links"><li><a onclick="navigate('home')">Home</a></li><li><a onclick="navigate('shop')">Shop</a></li><li><a onclick="navigate('about')">About Us</a></li><li><a onclick="navigate('contact')">Contact</a></li><li><a onclick="navigate('myorders')">My Orders</a></li></ul></div>
-      <div class="footer-col"><h4>Categories</h4><ul class="footer-links"><li><a onclick="filterByCategory('Murukku')">Murukku</a></li><li><a onclick="filterByCategory('Mixture')">Mixture</a></li><li><a onclick="filterByCategory('Sweets')">Indian Sweets</a></li><li><a onclick="filterByCategory('Cakes')">Cakes</a></li><li><a onclick="filterByCategory('Cookies')">Cookies</a></li></ul></div>
-      <div class="footer-col"><h4>Support</h4><ul class="footer-links"><li><a>FAQs</a></li><li><a>Return Policy</a></li><li><a onclick="navigate('privacy')">Privacy Policy</a></li><li><a onclick="navigate('shipping')">Shipping Policy</a></li><li><a onclick="navigate('terms')">Terms & Conditions</a></li></ul></div>
+      <div class="footer-col"><h3>Quick Links</h3><ul class="footer-links"><li><a href="#home" onclick="navigate('home');return false;">Home</a></li><li><a href="#shop" onclick="navigate('shop');return false;">Shop</a></li><li><a href="#about" onclick="navigate('about');return false;">About Us</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact</a></li><li><a href="#myorders" onclick="navigate('myorders');return false;">My Orders</a></li></ul></div>
+      <div class="footer-col"><h3>Categories</h3><ul class="footer-links"><li><a href="#shop" onclick="filterByCategory('Murukku');return false;">Murukku</a></li><li><a href="#shop" onclick="filterByCategory('Mixture');return false;">Mixture</a></li><li><a href="#shop" onclick="filterByCategory('Sweets');return false;">Indian Sweets</a></li><li><a href="#shop" onclick="filterByCategory('Cakes');return false;">Cakes</a></li><li><a href="#shop" onclick="filterByCategory('Cookies');return false;">Cookies</a></li></ul></div>
+      <div class="footer-col"><h3>Support</h3><ul class="footer-links"><li><a href="#contact" onclick="navigate('contact');return false;">FAQs</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Return Policy</a></li><li><a href="#privacy" onclick="navigate('privacy');return false;">Privacy Policy</a></li><li><a href="#shipping" onclick="navigate('shipping');return false;">Shipping Policy</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Terms & Conditions</a></li></ul></div>
     </div>
 
     <hr class="footer-divider"/>
@@ -756,6 +781,7 @@
     <p>For any further questions regarding your order, please reach out to us:<br>Email: swamybakery3@gmail.com<br>Phone/WhatsApp: +91 9080729355</p>
   </div>
 </div>
+</main>
 
 
 <!-- LOGIN MODAL -->
@@ -808,6 +834,6 @@
   <svg viewBox="0 0 24 24" fill="currentColor" width="30" height="30"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.029 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg>
 </a>
 
-<script src="/app.js"></script>
+<script defer src="/app.js?v=2"></script>
 </body>
 </html>

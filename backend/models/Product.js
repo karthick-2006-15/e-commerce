@@ -2,8 +2,9 @@ const mongoose = require('mongoose');
 
 const productSchema = new mongoose.Schema({
   name:        { type: String, required: true },
-  category:    { type: String, required: true },
-  price:       { type: Number, required: true },
+  category:    { type: String, required: true, index: true },
+  price:       { type: Number, required: true, index: true },
+  pricePerKg:  { type: Number },
   oldPrice:    { type: Number, default: 0 },
   weight:      { type: String, default: '' },
   badge:       { type: String, default: '' },

@@ -4,28 +4,38 @@ const userRouter = express.Router();
 const bcrypt     = require('bcryptjs');
 const jwt        = require('jsonwebtoken');
 const User       = require('../models/User');
+const Order      = require('../models/Order');
 const { auth, isAdmin } = require('../middleware/auth');
+const requireDb = require('../middleware/dbReady');
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ── REGISTER ─────────────────────────────────────────────────
 userRouter.post('/register', async (req, res) => {
   try {
     const { name, email, phone, password } = req.body;
-    if (!name || !email || !password) {
+    if (!name || !String(name).trim() || !email || !password) {
       return res.status(400).json({ success: false, message: 'Name, email and password are required' });
     }
-
-    // Check if email already exists in MongoDB
-    const existing = await User.findOne({ email: email.toLowerCase() });
-    if (existing) {
-      return res.status(400).json({ success: false, message: 'Email already registered' });
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (!EMAIL_RE.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address' });
+    }
+    if (String(password).length < 6) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const existing = await User.findOne({ email: cleanEmail });
+    if (existing) {
+      return res.status(409).json({ success: false, message: 'Email already registered' });
+    }
+
+    const hashedPassword = await bcrypt.hash(String(password), 10);
 
     const user = await User.create({
-      name,
-      email:    email.toLowerCase(),
-      phone:    phone || '',
+      name:     String(name).trim(),
+      email:    cleanEmail,
+      phone:    phone ? String(phone).trim() : '',
       password: hashedPassword,
     });
 
@@ -53,13 +63,12 @@ userRouter.post('/login', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and password are required' });
     }
 
-    // Find user in MongoDB
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
+    const isMatch = await bcrypt.compare(String(password), user.password);
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
@@ -81,10 +90,18 @@ userRouter.post('/login', async (req, res) => {
 });
 
 // ── GET ALL USERS (admin) ─────────────────────────────────────
-userRouter.get('/', auth, isAdmin, async (req, res) => {
+userRouter.get('/', auth, isAdmin, requireDb, async (req, res) => {
   try {
-    const users = await User.find({}, '-password');
-    res.json({ success: true, users });
+    const [users, orderCounts] = await Promise.all([
+      User.find({}, '-password').lean(),
+      Order.aggregate([
+        { $match: { userId: { $ne: null } } },
+        { $group: { _id: '$userId', count: { $sum: 1 } } }
+      ])
+    ]);
+    const countMap = new Map(orderCounts.map(o => [String(o._id), o.count]));
+    const enriched = users.map(u => ({ ...u, orders: countMap.get(String(u._id)) || 0 }));
+    res.json({ success: true, users: enriched });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

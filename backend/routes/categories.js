@@ -1,17 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
+const Category = require('../models/Category');
 const { auth, isAdmin } = require('../middleware/auth');
+const requireDb = require('../middleware/dbReady');
 
-const categorySchema = new mongoose.Schema({
-  name: { type: String, required: true, unique: true },
-  emoji: { type: String, default: '📦' },
-  image: { type: String, default: '' },
-}, { timestamps: true });
-
-const Category = mongoose.models.Category || mongoose.model('Category', categorySchema);
-
-router.get('/', async (req, res) => {
+router.get('/', requireDb, async (req, res) => {
   try {
     const categories = await Category.find({});
     res.json({ categories });
@@ -20,21 +14,40 @@ router.get('/', async (req, res) => {
 
 router.post('/', auth, isAdmin, async (req, res) => {
   try {
-    const category = await Category.create(req.body);
-    res.json({ category });
+    if (!req.body.name || !String(req.body.name).trim()) {
+      return res.status(400).json({ error: 'Category name is required' });
+    }
+    const category = await Category.create({
+      name: String(req.body.name).trim(),
+      emoji: req.body.emoji || '📦',
+      image: req.body.image || '',
+    });
+    res.status(201).json({ category });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 router.put('/:id', auth, isAdmin, async (req, res) => {
   try {
-    const category = await Category.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ error: 'Category not found' });
+    }
+    const updates = {};
+    if (req.body.name !== undefined) updates.name = String(req.body.name).trim();
+    if (req.body.emoji !== undefined) updates.emoji = req.body.emoji;
+    if (req.body.image !== undefined) updates.image = req.body.image;
+    const category = await Category.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
+    if (!category) return res.status(404).json({ error: 'Category not found' });
     res.json({ category });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 router.delete('/:id', auth, isAdmin, async (req, res) => {
   try {
-    await Category.findByIdAndDelete(req.params.id);
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ error: 'Category not found' });
+    }
+    const deleted = await Category.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Category not found' });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

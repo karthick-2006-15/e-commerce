@@ -12,18 +12,33 @@ dotenv.config();
 
 const app  = express();
 const PORT = process.env.PORT || 5000;
+app.set('trust proxy', 1);
 
 // ─── Middleware ───────────────────────────────────────────────
 app.use(helmet({ 
   contentSecurityPolicy: false,
   crossOriginOpenerPolicy: false 
 })); // allow popups for Razorpay and Unsplash images
-app.use(cors({ origin: '*' })); // Should restrict in prod, e.g. ['https://swamybakery.in']
+
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5000,http://127.0.0.1:5000,https://swamybakery.in,https://www.swamybakery.in')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+    return cb(new Error('Not allowed by CORS'));
+  }
+}));
 app.use(express.json({
+  limit: '5mb',
   verify: (req, res, buf) => { req.rawBody = buf; }
 }));
 app.use(mongoSanitize());
 app.use(morgan('dev'));
+
+// ─── Rate Limiter (before API routes) ─────────────────────────
+app.use('/api/', rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
 
 // ─── Routes (registered ONCE) ────────────────────────────────
 const User = require('./models/User');
@@ -58,36 +73,27 @@ app.use('/api/users',      require('./routes/users'));
 app.use('/api/shiprocket', require('./routes/shiprocket'));
 app.use('/api/payments',   require('./routes/payments'));
 
-// ─── Rate Limiter (after routes so internal calls aren't blocked) ──
-app.use('/api/', rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
-
 // ─── DB Connection ────────────────────────────────────────────
-mongoose.connect(process.env.MONGO_URI)
+// Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1
+const dns = require('dns');
+const currentDnsServers = dns.getServers();
+if (currentDnsServers.length === 0 || currentDnsServers.every(s => s === '127.0.0.1' || s === '::1')) {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+}
+
+mongoose.set('bufferCommands', false);
+
+mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 })
   .then(() => console.log('✅ MongoDB connected'))
-  .catch(err => console.error('MongoDB error:', err));
+  .catch(err => console.error('MongoDB error:', err.message));
 
 // ─── Health Check ─────────────────────────────────────────────
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', message: 'Swamy Bakery API is running 🍰' });
-});
-
-app.get('/api/health2', async (req, res) => {
-  try {
-    const User = require('./models/User');
-    const bcrypt = require('bcryptjs');
-    await User.deleteOne({ email: 'admin@swamybakery.com' });
-    const hashedPassword = await bcrypt.hash('admin123', 10);
-    const user = await User.create({
-      name: 'Super Admin',
-      email: 'admin@swamybakery.com',
-      phone: '9999999999',
-      password: hashedPassword,
-      role: 'admin'
-    });
-    res.json({ success: true, user });
-  } catch (err) {
-    res.json({ success: false, error: err.message });
-  }
+  res.json({
+    status: 'ok',
+    db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    message: 'Swamy Bakery API is running 🍰'
+  });
 });
 
 app.get('/api/config', (req, res) => {
@@ -95,7 +101,8 @@ app.get('/api/config', (req, res) => {
 });
 
 // ─── Serve Frontend ───────────────────────────────────────────
-app.use(express.static(path.join(__dirname, '../frontend')));
+app.use('/assets', express.static(path.join(__dirname, '../frontend/assets'), { maxAge: '30d', immutable: true }));
+app.use(express.static(path.join(__dirname, '../frontend'), { maxAge: 0 }));
 
 // ─── 404 Handler for API only, otherwise serve index.html ─────
 app.use('/api', (req, res) => {
@@ -117,8 +124,10 @@ app.use((err, req, res, next) => {
 });
 
 // ─── Start ────────────────────────────────────────────────────
-app.listen(PORT, () => {
-  console.log(`🍰 Swamy Bakery API running at http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`🍰 Swamy Bakery API running at http://localhost:${PORT}`);
+  });
+}
 
 module.exports = app;

@@ -1,167 +1,110 @@
 const express     = require('express');
 const orderRouter = express.Router();
 const Order       = require('../models/Order');
+const Product     = require('../models/Product');
+const Coupon      = require('../models/Coupon');
+const Counter     = require('../models/Counter');
 const { auth, optionalAuth, isAdmin } = require('../middleware/auth');
-const axios       = require('axios');
+const requireDb = require('../middleware/dbReady');
+const { calculateOrderTotals } = require('../utils/pricing');
+const { syncOrderToShiprocket } = require('../services/shiprocket');
 const crypto      = require('crypto');
 
-// ── Shiprocket helpers ────────────────────────────────────────
-const SHIPROCKET_BASE = 'https://apiv2.shiprocket.in/v1/external';
-let _srToken        = null;
-let _srTokenExpiry  = null;
-let _loginInProgress = null; // prevents parallel login calls
+const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_delivery', 'delivered', 'cancelled'];
 
 const cleanPhone = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
 
-async function getSRToken() {
-  // Return cached token if still valid
-  if (_srToken && _srTokenExpiry && Date.now() < _srTokenExpiry) {
-    return _srToken;
-  }
-
-  // If login already happening, wait for it — don't start another
-  if (_loginInProgress) {
-    return _loginInProgress;
-  }
-
-  _loginInProgress = axios.post(`${SHIPROCKET_BASE}/auth/login`, {
-    email:    process.env.SHIPROCKET_EMAIL,
-    password: process.env.SHIPROCKET_PASSWORD,
-  }).then(res => {
-    _srToken        = res.data.token;
-    _srTokenExpiry  = Date.now() + 23 * 60 * 60 * 1000; // 23 hours
-    _loginInProgress = null;
-    console.log('✅ Shiprocket token obtained');
-    return _srToken;
-  }).catch(err => {
-    _loginInProgress = null;
-    _srToken        = null;
-    _srTokenExpiry  = null;
-    throw new Error(`Shiprocket login failed: ${err.response?.data?.message || err.message}`);
-  });
-
-  return _loginInProgress;
+function safeTimingEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function pushToShiprocket(order) {
-  const token     = await getSRToken();
-  const orderDate = new Date(order.createdAt).toISOString().split('T')[0];
-
-  const payload = {
-    order_id:              order.orderId,
-    order_date:            orderDate,
-    pickup_location:       'work',
-    billing_customer_name: order.address.firstName,
-    billing_last_name:     order.address.lastName  || '',
-    billing_address:       order.address.line1,
-    billing_address_2:     order.address.line2     || '',
-    billing_city:          order.address.city,
-    billing_pincode:       order.address.pincode,
-    billing_state:         order.address.state,
-    billing_country:       'India',
-    billing_email:         order.address.email     || process.env.SHIPROCKET_EMAIL,
-    billing_phone:         cleanPhone(order.address.phone),
-    shipping_is_billing:   true,
-    payment_method:        order.payment?.method === 'cod' ? 'COD' : 'Prepaid',
-    sub_total:             order.subtotal,
-    length:                20,
-    breadth:               15,
-    height:                10,
-    weight:                0.5,
-    order_items: order.items.map(i => ({
-      name:          i.name,
-      sku:           `SKU-${i.id || i._id}`,
-      units:         i.qty  || 1,
-      selling_price: i.price,
-      discount:      0,
-      tax:           0,
-    })),
-  };
-
-  const r = await axios.post(
-    `${SHIPROCKET_BASE}/orders/create/adhoc`,
-    payload,
-    { headers: { Authorization: `Bearer ${token}` } }
-  );
-
-  return {
-    shipmentId:  r.data.shipment_id,
-    srOrderId:   r.data.order_id,
-    awb:         r.data.awb_code    || null,
-    courierName: r.data.courier_name || null,
-  };
-}
-// ─────────────────────────────────────────────────────────────
-
-const Product     = require('../models/Product');
-const Counter     = require('../models/Counter');
-
-// ── PLACE ORDER ───────────────────────────────────────────────
+// ── PLACE / VERIFY ORDER ──────────────────────────────────────
 orderRouter.post('/', optionalAuth, async (req, res) => {
   try {
-    const { items, address, payment, deliverySlot, mongoOrderId } = req.body;
+    const { items, address, payment, deliverySlot, mongoOrderId, couponCode } = req.body;
 
-    // --- VERIFICATION OF EXISTING PENDING ORDER ---
+    // --- VERIFICATION OF EXISTING PENDING ONLINE ORDER ---
     if (mongoOrderId && payment && payment.method === 'online') {
       const order = await Order.findOne({ orderId: mongoOrderId });
       if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-      
+
+      if (order.userId && (!req.user || (String(order.userId) !== String(req.user.id) && req.user.role !== 'admin'))) {
+        return res.status(403).json({ success: false, message: 'Not authorized to verify this order' });
+      }
+
+      if (order.status === 'confirmed') {
+        return res.json({ success: true, order, alreadyConfirmed: true });
+      }
+
+      if (!order.payment?.razorpay_order_id || order.payment.razorpay_order_id !== payment.razorpay_order_id) {
+        return res.status(400).json({ success: false, message: 'Razorpay order ID mismatch' });
+      }
+
       const generatedSignature = crypto
         .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-        .update(payment.razorpay_order_id + '|' + payment.razorpay_payment_id)
+        .update(`${payment.razorpay_order_id}|${payment.razorpay_payment_id}`)
         .digest('hex');
 
-      if (generatedSignature !== payment.razorpay_signature) {
+      if (!safeTimingEqual(generatedSignature, payment.razorpay_signature)) {
         return res.status(400).json({ success: false, message: 'Payment verification failed' });
       }
 
       order.status = 'confirmed';
-      order.payment = payment;
+      order.payment = {
+        method: 'online',
+        razorpay_order_id: payment.razorpay_order_id,
+        razorpay_payment_id: payment.razorpay_payment_id,
+        razorpay_signature: payment.razorpay_signature,
+      };
       await order.save();
 
-      // Push to Shiprocket
-      try {
-        const sr = await pushToShiprocket(order);
-        order.shiprocketShipmentId = sr.shipmentId;
-        order.awbCode = sr.awb;
-        order.courierName = sr.courierName;
-        await order.save();
-      } catch (srErr) {
-        console.error('⚠️ Shiprocket push failed:', srErr.message);
+      // Decrement stock & increment coupon uses
+      for (const item of order.items || []) {
+        await Product.findOneAndUpdate(
+          { _id: item.id, stock: { $gte: item.qty || 1 } },
+          { $inc: { stock: -(item.qty || 1) } }
+        );
+      }
+      if (order.couponCode) {
+        await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } });
       }
 
-      return res.json({ success: true, order });
-    }
-    // ----------------------------------------------
+      const syncResult = await syncOrderToShiprocket(order.orderId);
+      if (!syncResult.synced && syncResult.error) {
+        console.error('⚠️ Shiprocket sync failed (saved for retry):', syncResult.error);
+      }
 
-    if (!items || !items.length)
+      return res.json({ success: true, order: syncResult.order || order });
+    }
+
+    // --- DIRECT / COD ORDER ---
+    if (!items || !items.length) {
       return res.status(400).json({ success: false, message: 'No items in order' });
-
-    // Server-side price calculation and stock verification
-    let subtotal = 0;
-    const validatedItems = [];
-    for (const item of items) {
-      const product = await Product.findById(item.id || item._id);
-      if (!product) throw new Error(`Product ${item.name || item.id} not found`);
-      
-      const qty = item.qty || 1;
-      if (product.stock !== undefined && product.stock < qty) {
-        throw new Error(`Insufficient stock for ${product.name}`);
-      }
-
-      subtotal += product.price * qty;
-      validatedItems.push({ ...item, price: product.price, name: product.name });
-      
-      // Decrement stock
-      if (product.stock !== undefined) {
-        await Product.findByIdAndUpdate(product._id, { $inc: { stock: -qty } });
-      }
+    }
+    if (!address || !address.firstName || !address.phone || !address.line1 || !address.pincode) {
+      return res.status(400).json({ success: false, message: 'Complete delivery address is required' });
     }
 
-    const deliveryCharge = subtotal >= 499 ? 0 : 49;
-    const total          = subtotal + deliveryCharge;
+    const { validatedItems, subtotal, discount, couponCode: appliedCode, deliveryCharge, total } =
+      await calculateOrderTotals(items, couponCode);
 
-    // Atomic Order ID Generation
+    // Atomic stock decrement
+    for (const item of validatedItems) {
+      const dec = await Product.findOneAndUpdate(
+        { _id: item.id, stock: { $gte: item.qty } },
+        { $inc: { stock: -item.qty } }
+      );
+      if (!dec) {
+        return res.status(400).json({ success: false, message: `Insufficient stock for ${item.name}` });
+      }
+    }
+    if (appliedCode) {
+      await Coupon.findOneAndUpdate({ code: appliedCode }, { $inc: { uses: 1 } });
+    }
+
     const counter = await Counter.findOneAndUpdate(
       { _id: 'orderId' },
       { $inc: { seq: 1 } },
@@ -172,43 +115,34 @@ orderRouter.post('/', optionalAuth, async (req, res) => {
     const order = await Order.create({
       orderId,
       userId:            req.user ? req.user.id : null,
-      guestInfo:         !req.user ? { email: address.email, phone: address.phone, name: address.firstName + ' ' + (address.lastName||'') } : null,
+      guestInfo:         !req.user ? { email: address.email, phone: address.phone, name: `${address.firstName} ${address.lastName || ''}`.trim() } : null,
       items:             validatedItems,
       address,
-      payment:           payment || { method: 'cod' },
+      payment:           { method: payment?.method === 'online' ? 'online' : 'cod' },
       deliverySlot:      deliverySlot || '',
       subtotal,
+      discount,
+      couponCode:        appliedCode,
       deliveryCharge,
       total,
       status:            'confirmed',
       estimatedDelivery: new Date(Date.now() + 4 * 3600000).toISOString(),
     });
 
-    // ── Push to Shiprocket ────────────────────────────────────
-    try {
-      const sr = await pushToShiprocket(order);
-      console.log('✅ Shiprocket order created:', sr);
-
-      await Order.findByIdAndUpdate(order._id, {
-        shiprocketShipmentId: sr.shipmentId,
-        awbCode:              sr.awb,
-        courierName:          sr.courierName,
-      });
-    } catch (srErr) {
-      console.error('⚠️  Shiprocket push failed (order still saved):',
-        srErr.response?.data || srErr.message);
+    const syncResult = await syncOrderToShiprocket(order.orderId);
+    if (!syncResult.synced && syncResult.error) {
+      console.error('⚠️ Shiprocket sync failed (saved for retry):', syncResult.error);
     }
-    // ─────────────────────────────────────────────────────────
 
-    res.status(201).json({ success: true, order });
+    res.status(201).json({ success: true, order: syncResult.order || order });
   } catch (err) {
     console.error('Order error:', err);
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
 // ── MY ORDERS ─────────────────────────────────────────────────
-orderRouter.get('/my-orders', auth, async (req, res) => {
+orderRouter.get('/my-orders', auth, requireDb, async (req, res) => {
   try {
     const orders = await Order.find({ userId: req.user.id }).sort({ createdAt: -1 });
     res.json({ success: true, orders });
@@ -218,7 +152,7 @@ orderRouter.get('/my-orders', auth, async (req, res) => {
 });
 
 // ── ALL ORDERS — Admin ────────────────────────────────────────
-orderRouter.get('/all', auth, isAdmin, async (req, res) => {
+orderRouter.get('/all', auth, isAdmin, requireDb, async (req, res) => {
   try {
     const orders = await Order.find({}).sort({ createdAt: -1 });
     res.json({ orders });
@@ -227,12 +161,25 @@ orderRouter.get('/all', auth, isAdmin, async (req, res) => {
   }
 });
 
-// ── TRACK ORDER ───────────────────────────────────────────────
-orderRouter.get('/:orderId', async (req, res) => {
+// ── TRACK ORDER (IDOR-protected) ──────────────────────────────
+orderRouter.get('/:orderId', optionalAuth, async (req, res) => {
   try {
     const order = await Order.findOne({ orderId: req.params.orderId });
-    if (!order)
+    if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    const isOwner = req.user && order.userId && String(order.userId) === String(req.user.id);
+    const isAdminUser = req.user && req.user.role === 'admin';
+    const phoneMatch = req.query.phone && order.address?.phone &&
+      cleanPhone(req.query.phone) === cleanPhone(order.address.phone);
+    const emailMatch = req.query.email && order.address?.email &&
+      String(req.query.email).trim().toLowerCase() === String(order.address.email).trim().toLowerCase();
+
+    if (!isOwner && !isAdminUser && !phoneMatch && !emailMatch) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view this order' });
+    }
+
     res.json({ success: true, order });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -242,12 +189,24 @@ orderRouter.get('/:orderId', async (req, res) => {
 // ── UPDATE STATUS — Admin ─────────────────────────────────────
 orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
   try {
+    const newStatus = req.body.status;
+    if (!VALID_STATUSES.includes(newStatus)) {
+      return res.status(400).json({ success: false, message: `Invalid status. Allowed: ${VALID_STATUSES.join(', ')}` });
+    }
+
     const order = await Order.findOne({ orderId: req.params.orderId });
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
 
     const oldStatus = order.status;
-    order.status = req.body.status;
-    
+    order.status = newStatus;
+
+    // Restore stock when transitioning into cancelled
+    if (order.status === 'cancelled' && oldStatus !== 'cancelled') {
+      for (const item of order.items || []) {
+        await Product.findByIdAndUpdate(item.id, { $inc: { stock: item.qty || 1 } });
+      }
+    }
+
     // Process Razorpay Refund if cancelled
     if (order.status === 'cancelled' && oldStatus !== 'cancelled' && order.payment?.razorpay_payment_id) {
       const Razorpay = require('razorpay');
@@ -255,10 +214,10 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
         key_id: process.env.RAZORPAY_KEY_ID,
         key_secret: process.env.RAZORPAY_KEY_SECRET,
       });
-      
+
       try {
         await rzp.payments.refund(order.payment.razorpay_payment_id, {
-          "amount": Math.round(order.total * 100)
+          amount: Math.round(order.total * 100),
         });
         order.payment.refund_status = 'processed';
       } catch (err) {
