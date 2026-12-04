@@ -52,20 +52,26 @@ app.use('/api/orders', (req, res, next) => req.method === 'POST' ? checkoutLimit
 const User = require('./models/User');
 const bcrypt = require('bcryptjs');
 
-// Auto-create default admin user if none exists
+// Auto-create default admin user ONLY when DEFAULT_ADMIN_PASSWORD is explicitly configured
 async function setupDefaultAdmin() {
   try {
     const adminExists = await User.findOne({ role: 'admin' });
     if (!adminExists) {
-      const hashedPassword = await bcrypt.hash('admin123', 10);
+      const initPass = process.env.DEFAULT_ADMIN_PASSWORD;
+      if (!initPass || initPass.length < 12) {
+        console.warn('⚠️ No admin user exists and DEFAULT_ADMIN_PASSWORD (>=12 chars) is not set. Create an admin via makeAdmin.js.');
+        return;
+      }
+      const hashedPassword = await bcrypt.hash(initPass, 12);
       await User.create({
         name: 'Super Admin',
-        email: 'admin@swamybakery.com',
+        email: (process.env.DEFAULT_ADMIN_EMAIL || 'admin@swamybakery.com').toLowerCase(),
         phone: '9999999999',
         password: hashedPassword,
-        role: 'admin'
+        role: 'admin',
+        mustChangePassword: true,
       });
-      console.log('✅ Default Admin created (admin@swamybakery.com / admin123)');
+      console.log('✅ Initial Admin created (password change required on first login)');
     }
   } catch (err) {
     console.error('Error creating default admin:', err.message);
@@ -93,17 +99,69 @@ if (currentDnsServers.length === 0 || currentDnsServers.every(s => s === '127.0.
 
 mongoose.set('bufferCommands', false);
 
-mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 })
-  .then(() => console.log('✅ MongoDB connected'))
-  .catch(err => console.error('MongoDB error:', err.message));
+function getSanitizedMongoUri() {
+  let uri = (process.env.MONGO_URI || '').trim();
+  if ((uri.startsWith('"') && uri.endsWith('"')) || (uri.startsWith("'") && uri.endsWith("'"))) {
+    uri = uri.slice(1, -1).trim();
+  }
+  return uri;
+}
 
-// ─── Health Check ─────────────────────────────────────────────
+let _reconnectTimer = null;
+async function connectDB() {
+  const uri = getSanitizedMongoUri();
+  if (!uri || (!uri.startsWith('mongodb://') && !uri.startsWith('mongodb+srv://'))) {
+    console.error('❌ MONGO_URI is missing or invalid (must start with mongodb:// or mongodb+srv://)');
+    return false;
+  }
+  try {
+    await mongoose.connect(uri, {
+      serverSelectionTimeoutMS: 5000,
+      heartbeatFrequencyMS: 10000,
+      maxPoolSize: 10,
+    });
+    console.log('✅ MongoDB connected');
+    return true;
+  } catch (err) {
+    console.error(`❌ MongoDB connection failed (${err.codeName || err.code || 'ERR'}): ${err.message}`);
+    return false;
+  }
+}
+
+mongoose.connection.on('disconnected', () => {
+  console.warn('⚠️ MongoDB disconnected');
+  if (require.main === module && !_reconnectTimer) {
+    _reconnectTimer = setTimeout(async () => {
+      _reconnectTimer = null;
+      if (mongoose.connection.readyState === 0) {
+        await connectDB();
+      }
+    }, 10000);
+  }
+});
+
+mongoose.connection.on('error', (err) => {
+  console.error('MongoDB runtime error:', err.message);
+});
+
+if (require.main !== module) {
+  connectDB();
+}
+
+// ─── Health & Readiness Checks ────────────────────────────────
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     message: 'Swamy Bakery API is running 🍰'
   });
+});
+
+app.get('/api/ready', (req, res) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ status: 'not_ready', db: 'disconnected' });
+  }
+  res.json({ status: 'ready', db: 'connected' });
 });
 
 app.get('/api/config', (req, res) => {
@@ -153,9 +211,12 @@ process.on('uncaughtException', (err) => {
 
 // ─── Start ────────────────────────────────────────────────────
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`🍰 Swamy Bakery API running at http://localhost:${PORT}`);
-  });
+  (async () => {
+    await connectDB();
+    app.listen(PORT, () => {
+      console.log(`🍰 Swamy Bakery API running at http://localhost:${PORT}`);
+    });
+  })();
 }
 
 module.exports = app;

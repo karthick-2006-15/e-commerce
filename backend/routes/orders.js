@@ -17,7 +17,7 @@ const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_
 const cleanPhone = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
 
 // ── PLACE / VERIFY ORDER ──────────────────────────────────────
-orderRouter.post('/', optionalAuth, async (req, res) => {
+orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
   try {
     const { items, address, payment, deliverySlot, mongoOrderId, couponCode } = req.body;
 

@@ -290,6 +290,25 @@ describe('API Security, Validation & Static Asset Tests', () => {
     assert.ok([403, 404, 500].includes(res.status));
     assert.notEqual(res.status, 200);
   });
+
+  it('enforces auth & strong password policy on change-password and admin RBAC on payment reconcile', async () => {
+    const noAuthPass = await request('POST', '/api/users/change-password', { currentPassword: 'a', newPassword: 'b' });
+    assert.equal(noAuthPass.status, 401);
+
+    const weakPass = await request(
+      'POST',
+      '/api/users/change-password',
+      { currentPassword: 'old', newPassword: 'weak' },
+      { Authorization: `Bearer ${userToken}` }
+    );
+    assert.ok([400, 503].includes(weakPass.status));
+
+    const recNoAuth = await request('POST', '/api/payments/reconcile/SWM-2024-00001');
+    assert.equal(recNoAuth.status, 401);
+
+    const recUser = await request('POST', '/api/payments/reconcile/SWM-2024-00001', null, { Authorization: `Bearer ${userToken}` });
+    assert.equal(recUser.status, 403);
+  });
 });
 
 describe('Shiprocket Payload & Status Mapping Tests', () => {

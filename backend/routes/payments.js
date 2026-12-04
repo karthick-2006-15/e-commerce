@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { optionalAuth } = require('../middleware/auth');
+const { optionalAuth, auth, isAdmin } = require('../middleware/auth');
+const requireDb = require('../middleware/dbReady');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const Coupon = require('../models/Coupon');
@@ -36,6 +37,10 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     const addrErr = validateAddress(orderData.address);
     if (addrErr) {
       return res.status(400).json({ success: false, message: addrErr });
+    }
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ success: false, message: 'Database service temporarily unavailable. Please try again shortly.' });
     }
 
     const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } =
@@ -214,6 +219,60 @@ router.post('/webhook', async (req, res) => {
   }
 
   res.json({ status: 'ok' });
+});
+
+// ── RECONCILE UNCERTAIN PAYMENT (Admin) ───────────────────────
+router.post('/reconcile/:orderId', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const order = await Order.findOne({ orderId: req.params.orderId });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    if (!order.payment?.razorpay_order_id) {
+      return res.status(400).json({ success: false, message: 'Order has no Razorpay order ID' });
+    }
+    if (order.status === 'confirmed' && order.stockDeducted) {
+      return res.json({ success: true, reconciled: false, message: 'Order already confirmed', order });
+    }
+
+    const rzp = getRazorpayClient();
+    const paymentsRes = await rzp.orders.fetchPayments(order.payment.razorpay_order_id);
+    const captured = (paymentsRes?.items || []).find(
+      p => p.status === 'captured' && p.currency === 'INR' && p.amount === Math.round(order.total * 100)
+    );
+    if (!captured) {
+      return res.json({ success: true, reconciled: false, message: 'No matching captured Razorpay payment found', order });
+    }
+
+    const confirmed = await Order.findOneAndUpdate(
+      { _id: order._id, status: 'pending', stockDeducted: { $ne: true } },
+      {
+        $set: {
+          status: 'confirmed',
+          stockDeducted: true,
+          'payment.status': 'captured',
+          'payment.razorpay_payment_id': captured.id,
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (confirmed) {
+      for (const item of confirmed.items || []) {
+        await Product.findOneAndUpdate(
+          { _id: item.id, stock: { $gte: item.qty || 1 } },
+          { $inc: { stock: -(item.qty || 1) } }
+        );
+      }
+      if (confirmed.couponCode) {
+        await Coupon.findOneAndUpdate({ code: confirmed.couponCode }, { $inc: { uses: 1 } });
+      }
+      await syncOrderToShiprocket(confirmed.orderId);
+      sendOrderStatusPush(confirmed).catch(() => {});
+    }
+
+    res.json({ success: true, reconciled: true, order: confirmed || order });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
 });
 
 module.exports = router;
