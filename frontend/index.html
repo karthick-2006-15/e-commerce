@@ -18,7 +18,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
 <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css?v=4">
+<link rel="stylesheet" href="/styles.css?v=5">
   <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
 
@@ -81,10 +81,14 @@
   </button>
 </nav>
 
+<div class="announcement-bar" id="announcementBar" role="region" aria-label="Promotions">
+  <span><i class="ph ph-sparkle"></i> Freshly Baked Daily in Kanyakumari · Free Delivery Above ₹499</span>
+</div>
+
 <nav class="nav" id="mainNav">
   <div class="nav-inner">
     <div class="nav-logo" onclick="navigate('home')">
-      <img src="logo.webp" alt="Swamy Bakery" width="44" height="44" class="nav-logo-icon" style="background:white; border-radius:8px; object-fit:contain; padding:2px;" />
+      <img src="logo.webp" alt="Swamy Bakery" width="38" height="38" class="nav-logo-icon" />
       <div class="nav-logo-text">Swamy Bakery<span>Est. 2000 · Kanyakumari</span></div>
     </div>
     <ul class="nav-links">
@@ -95,17 +99,18 @@
       <li><a href="#myorders" onclick="navigate('myorders');return false;" id="nav-myorders">My Orders</a></li>
     </ul>
     <div class="nav-actions">
-      <div class="nav-icon-btn" onclick="handleLoginClick()" title="Login / My Account" id="loginBtn">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
-      </div>
-      <div class="nav-icon-btn" onclick="navigate('wishlist')" title="Wishlist">
-        <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg>
-      </div>
-      <div class="nav-icon-btn" onclick="navigate('cart')" title="Cart" style="position:relative">
-        <svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 01-8 0"/></svg>
+      <button type="button" class="nav-icon-btn" onclick="handleLoginClick()" title="Login / My Account" aria-label="Account" id="loginBtn">
+        <i class="ph ph-user"></i>
+      </button>
+      <button type="button" class="nav-icon-btn" onclick="navigate('wishlist')" title="Wishlist" aria-label="Wishlist">
+        <i class="ph ph-heart"></i>
+        <span class="cart-badge wish-badge" id="wishBadge" style="display:none">0</span>
+      </button>
+      <button type="button" class="nav-icon-btn" onclick="navigate('cart')" title="Cart" aria-label="Cart">
+        <i class="ph ph-shopping-bag"></i>
         <span class="cart-badge" id="cartBadge">0</span>
-      </div>
-      <div class="hamburger" onclick="toggleMobileMenu()"><span></span><span></span><span></span></div>
+      </button>
+      <button type="button" class="hamburger" onclick="toggleMobileMenu()" aria-label="Open menu"><span></span><span></span><span></span></button>
     </div>
   </div>
 </nav>
@@ -124,10 +129,10 @@
 <div class="page active" id="page-home">
   <!-- MOBILE DELIVERY & SEARCH STRIP -->
   <div class="mobile-top-discovery">
-    <div class="delivery-pill"><i class="ph ph-map-pin"></i> <span>Delivering Pan-India · <strong>Kanyakumari Kitchen (629802)</strong></span></div>
+    <div class="delivery-pill"><i class="ph-fill ph-map-pin"></i> <span>Delivering Pan-India · <strong>Kanyakumari (629802)</strong></span></div>
     <form class="home-search-bar" onsubmit="handleHomeSearch(event)">
       <i class="ph ph-magnifying-glass"></i>
-      <input type="search" id="homeSearchInput" placeholder="Search murukku, mixture, banana chips..." aria-label="Search snacks"/>
+      <input type="search" id="homeSearchInput" placeholder="Search snacks, sweets, chips..." aria-label="Search snacks"/>
       <button type="submit">Search</button>
     </form>
   </div>
@@ -138,10 +143,10 @@
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Fresh Homemade Snacks Delivered Across India</h1>
-          <p class="hero-subtitle">Authentic sweets, mixtures, and traditional snacks prepared with quality ingredients and delivered fresh to your doorstep.</p>
+          <p class="hero-subtitle">Authentic sweets, mixtures, and traditional snacks prepared with pure ingredients.</p>
           <div class="hero-actions">
             <button class="btn-primary" onclick="navigate('shop')">Shop Now</button>
-            <button class="btn-outline" style="color:white; border-color:white;" onclick="document.getElementById('homeCategories').scrollIntoView({behavior:'smooth'})">View Categories</button>
+            <button class="btn-hero-secondary" onclick="document.getElementById('homeCategories').scrollIntoView({behavior:'smooth'})">View Categories</button>
           </div>
         </div>
       </div>
@@ -228,8 +233,22 @@
     </div>
   </section>
 
+  <!-- POPULAR / TRENDING SNACKS -->
+  <section class="section bg-cream2" id="popularSnacksSection">
+    <div class="section-inner">
+      <div class="section-header-row">
+        <div>
+          <div class="section-eyebrow">Trending Now</div>
+          <h2 class="section-title">Trending Products</h2>
+        </div>
+        <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
+      </div>
+      <div class="products-grid" id="popularSnacksProducts"></div>
+    </div>
+  </section>
+
   <!-- SPECIAL OFFERS -->
-  <section class="section bg-cream2" id="specialOffersSection">
+  <section class="section" id="specialOffersSection">
     <div class="section-inner">
       <div class="section-header-row">
         <div>
@@ -239,20 +258,6 @@
         <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
       </div>
       <div class="products-grid" id="specialOffersProducts"></div>
-    </div>
-  </section>
-
-  <!-- POPULAR SNACKS -->
-  <section class="section" id="popularSnacksSection">
-    <div class="section-inner">
-      <div class="section-header-row">
-        <div>
-          <div class="section-eyebrow">Popular Snacks</div>
-          <h2 class="section-title">Customer Favourites</h2>
-        </div>
-        <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
-      </div>
-      <div class="products-grid" id="popularSnacksProducts"></div>
     </div>
   </section>
 
@@ -267,6 +272,20 @@
         <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
       </div>
       <div class="products-grid" id="newArrivalsProducts"></div>
+    </div>
+  </section>
+
+  <!-- RECENTLY VIEWED -->
+  <section class="section" id="recentlyViewedSection" style="display:none">
+    <div class="section-inner">
+      <div class="section-header-row">
+        <div>
+          <div class="section-eyebrow">Picked For You</div>
+          <h2 class="section-title">Recently Viewed</h2>
+        </div>
+        <button class="btn-outline btn-sm" onclick="navigate('shop')">Shop More</button>
+      </div>
+      <div class="products-grid" id="recentlyViewedProducts"></div>
     </div>
   </section>
 
@@ -312,12 +331,12 @@
 
 <!-- PRODUCT DETAIL PAGE -->
 <div class="page" id="page-product">
-  <div style="background:var(--cream2);border-bottom:1px solid var(--glass-border)">
-    <div style="max-width:1260px;margin:0 auto;padding:1rem 2rem">
-      <button class="btn-secondary" onclick="navigate('shop')">← Back to Shop</button>
+  <div class="pdp-topbar">
+    <div class="pdp-topbar-inner">
+      <button class="btn-secondary pdp-back-btn" onclick="navigate('shop')"><i class="ph ph-arrow-left"></i> Back to Shop</button>
     </div>
   </div>
-  <div style="max-width:1260px;margin:0 auto;padding:3rem 2rem">
+  <div class="pdp-container">
     <div class="pdp-layout">
       <!-- Image Gallery -->
       <div class="pdp-gallery">
@@ -353,7 +372,7 @@
             <button aria-label="Increase Quantity" onclick="updatePdpQty(1)">+</button>
           </div>
           <button class="btn-primary pdp-add-btn" id="pdpAddBtn">Add to Cart</button>
-          <button class="btn-icon" id="pdpWishBtn" aria-label="Add to Wishlist"><i class="ph ph-heart"></i></button>
+          <button class="pdp-wish-btn" id="pdpWishBtn" aria-label="Add to Wishlist"><i class="ph ph-heart"></i></button>
         </div>
 
         <div class="pdp-trust-box">
@@ -377,16 +396,27 @@
       </div>
     </div>
 
+    <!-- Frequently Bought Together -->
+    <div id="pdpFbtSection" style="margin-top:2.2rem;display:none">
+      <div class="section-header-row" style="margin-bottom:1rem">
+        <div>
+          <div class="section-eyebrow" style="margin-bottom:0.3rem">Complete Your Snack Box</div>
+          <h2 style="font-size:1.4rem;color:var(--brown)">Frequently Bought Together</h2>
+        </div>
+      </div>
+      <div class="products-grid" id="pdpFrequentlyBought"></div>
+    </div>
+
     <!-- Related Products -->
-    <div style="margin-top:3rem">
-      <h2 style="font-size:1.6rem;color:var(--brown);margin-bottom:1.2rem">Related Products</h2>
+    <div style="margin-top:2.2rem">
+      <h2 style="font-size:1.4rem;color:var(--brown);margin-bottom:1rem">Related Products</h2>
       <div class="products-grid" id="pdpRelatedProducts"></div>
     </div>
   </div>
   <!-- PDP Sticky Mobile Add to Cart -->
   <div class="pdp-sticky-bar" id="pdpStickyBar">
     <div>
-      <div style="font-size:0.72rem;color:var(--text2)">Total Price</div>
+      <div style="font-size:0.72rem;color:var(--text2)" id="pdpStickyMeta">250g · Total</div>
       <div id="pdpStickyPrice" style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">₹0</div>
     </div>
     <button class="btn-primary" id="pdpStickyAddBtn" style="flex:1;padding:12px 20px">Add to Cart</button>
@@ -440,27 +470,6 @@
         </select>
       </div>
       <div class="products-grid" id="shopProducts"></div>
-    </div>
-  </div>
-</div>
-
-<!-- PRODUCT DETAIL -->
-<div class="page" id="page-product">
-  <div class="breadcrumb" id="productBreadcrumb"></div>
-  <div class="product-detail">
-    <div class="product-gallery">
-      <div class="main-img" id="mainProductImg"></div>
-      <div class="thumb-row" id="productThumbs"></div>
-    </div>
-    <div id="productInfoPanel"></div>
-  </div>
-  <div class="section" style="border-top:1px solid var(--cream2)">
-    <div class="section-inner">
-      <div class="section-header">
-        <div class="section-eyebrow">You Might Also Like</div>
-        <h2 class="section-title">Related Snacks</h2>
-      </div>
-      <div class="products-grid" id="relatedProducts"></div>
     </div>
   </div>
 </div>
@@ -870,7 +879,7 @@
       </div>
     </div>
     <div class="footer-bottom">
-      <p>© 2025 Swamy Bakery. All rights reserved. Made with <i class="ph ph-heart"></i> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
+      <p>© 2026 Swamy Bakery. All rights reserved. Made with <span aria-label="love" style="color:#E0533C">♥</span> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
       <div class="footer-trust">
         <span class="trust-badge"><i class="ph ph-lock-key"></i> Secure Payments</span>
         <span class="trust-badge"><i class="ph ph-truck"></i> Fast Delivery</span>
@@ -926,6 +935,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script defer src="/app.js?v=4"></script>
+<script defer src="/app.js?v=5"></script>
 </body>
 </html>

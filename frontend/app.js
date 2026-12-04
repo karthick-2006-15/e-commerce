@@ -102,6 +102,9 @@ function navigate(page, opts = {}) {
   const mbnEl = document.getElementById('mbn-' + page);
   if (mbnEl) mbnEl.classList.add('active');
   window.scrollTo(0, 0);
+  if (page !== 'product') {
+    document.title = 'Swamy Bakery — Freshly Baked Happiness, Delivered';
+  }
   if (page === 'shop')     renderShop();
   if (page === 'cart')     renderCart();
   if (page === 'checkout') renderCheckout();
@@ -110,6 +113,7 @@ function navigate(page, opts = {}) {
   if (page === 'myorders') renderMyOrders();
   if (page === 'account')  renderAccount();
   updateCartBadge();
+  updateWishlistBadge();
 }
 
 function navigateToCategories() {
@@ -158,6 +162,39 @@ window.addEventListener('popstate', function(e) {
 // ============================================================
 // HOME
 // ============================================================
+function renderHomeCategories() {
+  const catEl = document.getElementById('homeCategories');
+  if (!catEl) return;
+  catEl.innerHTML = CATEGORIES.map(c =>
+    `<div class="category-card" onclick="filterByCategory('${safeSanitize(c.name)}')">
+      ${c.image
+        ? `<img src="${c.image}" alt="${safeSanitize(c.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>
+           <div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;font-size:3rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
+        : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:3.5rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
+      }
+      <div class="category-overlay">
+        <div class="cat-name">${safeSanitize(c.name)}</div>
+        <div class="cat-count">${c.count} item${c.count !== 1 ? 's' : ''}</div>
+        <div class="cat-arrow">›</div>
+      </div>
+    </div>`).join('');
+}
+
+function renderRecentlyViewed() {
+  const sec = document.getElementById('recentlyViewedSection');
+  const grid = document.getElementById('recentlyViewedProducts');
+  if (!sec || !grid || !allProducts.length) return;
+  let recentIds = [];
+  try { recentIds = JSON.parse(localStorage.getItem('swamy_recent') || '[]'); } catch {}
+  const items = recentIds.map(id => findProduct(id)).filter(Boolean).slice(0, 4);
+  if (!items.length) {
+    sec.style.display = 'none';
+    return;
+  }
+  sec.style.display = 'block';
+  renderProductGrid('recentlyViewedProducts', items);
+}
+
 async function initHome() {
   initHeroCarousel();
   try {
@@ -171,20 +208,7 @@ async function initHome() {
     }
   } catch {}
 
-  const catEl = document.getElementById('homeCategories');
-  if (catEl) catEl.innerHTML = CATEGORIES.map(c =>
-    `<div class="category-card" onclick="filterByCategory('${c.name}')">
-      ${c.image
-        ? `<img src="${c.image}" alt="${c.name}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>
-           <div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;font-size:3rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
-        : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:3.5rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
-      }
-      <div class="category-overlay">
-        <div class="cat-name">${safeSanitize(c.name)}</div>
-        <div class="cat-count">${c.count} item${c.count !== 1 ? 's' : ''}</div>
-        <div class="cat-arrow">›</div>
-      </div>
-    </div>`).join('');
+  renderHomeCategories();
 
   const revEl = document.getElementById('homeReviews');
   if (revEl) {
@@ -203,13 +227,16 @@ async function initHome() {
     }
   }
 
-
-  // Try to fetch live products in background
+  // Fetch live products from MongoDB
   try {
     const data = await apiFetch('/products');
     if (data.success && data.products && data.products.length) {
       allProducts = data.products;
-      CATEGORIES = CATEGORIES.map(c => ({ ...c, count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length }));
+      CATEGORIES = CATEGORIES.map(c => ({
+        ...c,
+        count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length
+      }));
+      renderHomeCategories();
       renderProductGrid('featuredProducts', data.products.slice(0, 8));
 
       const offers = data.products.filter(p => p.oldPrice && p.oldPrice > p.price);
@@ -220,6 +247,8 @@ async function initHome() {
 
       const newest = [...data.products].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
       renderProductGrid('newArrivalsProducts', newest.slice(0, 4));
+
+      renderRecentlyViewed();
     }
   } catch (err) {
     console.error('Backend fetch failed/timeout', err);
@@ -270,7 +299,7 @@ function selectCardWeight(pid, grams, btn) {
       const oldPrice = getPriceByWeight(p.oldPrice, grams);
       oldPriceEl.textContent = '₹' + oldPrice;
       const offEl = document.getElementById('card-off-' + pid);
-      if (offEl) { offEl.textContent = Math.round((1 - newPrice / oldPrice) * 100) + '%'; }
+      if (offEl) { offEl.textContent = Math.round((1 - newPrice / oldPrice) * 100) + '% OFF'; }
       const savEl = document.getElementById('card-savings-' + pid);
       if (savEl) {
         const diff = Math.round(oldPrice - newPrice);
@@ -292,15 +321,25 @@ function productCard(p) {
   const pricePerKg = getProductPricePerKg(p);
   const defaultGrams = WEIGHT_OPTIONS[0].grams; // 250g
   const displayPrice = getPriceByWeight(pricePerKg, defaultGrams);
-  const displayOldPrice = p.oldPrice ? getPriceByWeight(p.oldPrice, defaultGrams) : 0;
-  const off = displayOldPrice ? Math.round((1 - displayPrice / displayOldPrice) * 100) : 0;
-  const rating = p.rating || 4.5;
-  const stars = '★'.repeat(Math.floor(rating)) + (rating % 1 >= 0.5 ? '½' : '') ;
+  const displayOldPrice = p.oldPrice && p.oldPrice > pricePerKg ? getPriceByWeight(p.oldPrice, defaultGrams) : 0;
+  const off = displayOldPrice > displayPrice ? Math.round((1 - displayPrice / displayOldPrice) * 100) : 0;
   const savings = off > 0 ? Math.round(displayOldPrice - displayPrice) : 0;
+
+  const hasReviews = Number(p.reviews || 0) > 0 && Number(p.rating || 0) > 0;
+  const ratingVal = hasReviews ? Number(p.rating).toFixed(1) : null;
+  const stars = hasReviews ? ('★'.repeat(Math.floor(p.rating)) + (p.rating % 1 >= 0.5 ? '½' : '')) : '';
+
+  const outOfStock = p.stock !== undefined && p.stock <= 0;
+  const lowStock = !outOfStock && p.stock !== undefined && p.stock <= 10;
+  const stockClass = outOfStock ? 'out' : (lowStock ? 'low' : '');
+  const stockLabel = outOfStock ? 'Out of Stock' : (lowStock ? `Only ${p.stock} left` : 'In Stock');
+
+  const topBadge = p.badge ? safeSanitize(p.badge) : (off > 0 ? `${off}% OFF` : '');
+
   return `
   <div class="product-card" id="card-${pid}">
     <div class="product-card-img" onclick="openProduct('${pid}')">
-      ${p.badge ? `<div class="product-badge">${p.badge}</div>` : ''}
+      ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
       ${p.image
         ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
         : `<div class="img-fallback"><i class="ph ph-popcorn"></i></div>`}
@@ -311,11 +350,15 @@ function productCard(p) {
     </div>
     <div class="product-card-body">
       <div class="product-rating">
-        <span class="stars">${stars}</span>
-        <span class="rating-count">${rating} (${p.reviews || 0})</span>
+        ${hasReviews
+          ? `<span class="stars">${stars}</span><span class="rating-count">${ratingVal} (${p.reviews})</span>`
+          : `<span class="product-new-badge"><i class="ph ph-sparkle"></i> New Product</span>`}
       </div>
-      <div class="product-category">${safeSanitize(p.category)}</div>
-      <div class="product-name">${safeSanitize(p.name)}</div>
+      <div class="product-top-meta">
+        <span class="product-category">${safeSanitize(p.category || 'Snacks')}</span>
+        <span class="product-stock-tag ${stockClass}">${stockLabel}</span>
+      </div>
+      <div class="product-name" onclick="openProduct('${pid}')">${safeSanitize(p.name)}</div>
       <div class="weight-selector">
         ${WEIGHT_OPTIONS.map(w =>
           '<button class="weight-btn ' + (w.grams === defaultGrams ? 'active' : '') + '"'
@@ -324,12 +367,15 @@ function productCard(p) {
         ).join('')}
       </div>
       <div class="product-footer">
-        <div>
-          <span class="product-price" id="card-price-${pid}">₹${displayPrice}</span>
-          ${p.oldPrice ? `<span class="product-price-old" id="card-oldprice-${pid}">₹${displayOldPrice}</span>` : ''}
+        <div class="product-price-wrap">
+          <div class="product-price-line">
+            <span class="product-price" id="card-price-${pid}">₹${displayPrice}</span>
+            ${displayOldPrice > displayPrice ? `<span class="product-price-old" id="card-oldprice-${pid}">₹${displayOldPrice}</span>` : ''}
+            ${off > 0 ? `<span class="product-discount-pill" id="card-off-${pid}">${off}% OFF</span>` : ''}
+          </div>
           ${savings > 0 ? `<div class="product-savings" id="card-savings-${pid}">Save ₹${savings}</div>` : ''}
         </div>
-        <button class="add-cart-btn" onclick="event.stopPropagation();addToCartWithWeight('${pid}')">+ Add</button>
+        <button class="add-cart-btn" ${outOfStock ? 'disabled' : ''} onclick="event.stopPropagation();addToCartWithWeight('${pid}')">${outOfStock ? 'Sold Out' : '+ Add'}</button>
       </div>
     </div>
   </div>`;
@@ -355,6 +401,15 @@ async function renderShop() {
       CATEGORIES = data.categories.map(c => ({ name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>', count: 0 }));
     }
   } catch {}
+
+  const chipsEl = document.getElementById('shopCategoryChips');
+  if (chipsEl) {
+    const activeCat = _pendingCategoryFilter || 'All';
+    const catNames = ['All', ...CATEGORIES.map(c => c.name)];
+    chipsEl.innerHTML = catNames.map(name =>
+      `<button class="chip ${activeCat.toLowerCase() === name.toLowerCase() ? 'active' : ''}" onclick="setCategoryFilter('${safeSanitize(name)}', this)">${safeSanitize(name)}</button>`
+    ).join('');
+  }
 
   const catFiltersEl = document.getElementById('categoryFilters');
   if (catFiltersEl) {
@@ -519,11 +574,17 @@ async function openProduct(pid, opts = {}) {
 
   // Info
   document.getElementById('pdpName').textContent = p.name;
-  
-  const rating = p.rating || 4.8;
-  document.getElementById('pdpRating').innerHTML = '<span style="color:var(--orange)">' + '★'.repeat(Math.floor(rating)) + (rating%1>=0.5?'½':'') + '</span> ' + rating;
-  document.getElementById('pdpReviewCount').textContent = `(${p.reviews || 0} Reviews)`;
-  
+
+  const hasReviews = Number(p.reviews || 0) > 0 && Number(p.rating || 0) > 0;
+  if (hasReviews) {
+    const ratingVal = Number(p.rating).toFixed(1);
+    document.getElementById('pdpRating').innerHTML = '<span style="color:var(--color-accent)">' + '★'.repeat(Math.floor(p.rating)) + (p.rating % 1 >= 0.5 ? '½' : '') + '</span> ' + ratingVal;
+    document.getElementById('pdpReviewCount').textContent = `(${p.reviews} Review${p.reviews === 1 ? '' : 's'})`;
+  } else {
+    document.getElementById('pdpRating').innerHTML = '<span class="product-new-badge"><i class="ph ph-sparkle"></i> New Product</span>';
+    document.getElementById('pdpReviewCount').textContent = 'No reviews yet';
+  }
+
   document.getElementById('pdpDesc').textContent = p.description || 'Freshly made in our kitchen, packed with care and delivered to your door.';
 
   // Pricing & Weights
@@ -576,18 +637,25 @@ async function openProduct(pid, opts = {}) {
 
   // Reviews Tab
   const reviewsList = document.getElementById('pdpReviewsList');
-  if (REVIEWS && REVIEWS.length) {
-    // just show a random subset of reviews for effect
-    const shuffled = [...REVIEWS].sort(()=> 0.5 - Math.random()).slice(0,3);
-    reviewsList.innerHTML = shuffled.map(r => 
-      `<div class="review-card" style="margin-bottom:1rem">
-        <div class="review-stars" style="color:var(--orange);margin-bottom:0.5rem">${r.stars}</div>
-        <p class="review-text" style="font-size:0.9rem;margin-bottom:0.5rem">"${DOMPurify.sanitize(r.text)}"</p>
-        <div style="font-size:0.8rem;color:var(--text2)">- ${DOMPurify.sanitize(r.name)}, ${DOMPurify.sanitize(r.location)}</div>
-      </div>`
-    ).join('');
+  if (hasReviews && REVIEWS && REVIEWS.length) {
+    reviewsList.innerHTML = `<div class="review-card" style="margin-bottom:1rem">
+      <div class="review-stars" style="color:var(--color-accent);margin-bottom:0.4rem">${'★'.repeat(Math.round(p.rating || 5))}</div>
+      <p class="review-text" style="font-size:0.9rem;margin-bottom:0.4rem">Rated ${Number(p.rating).toFixed(1)}/5 across ${p.reviews} verified customer order${p.reviews === 1 ? '' : 's'}.</p>
+    </div>`;
   } else {
-    reviewsList.innerHTML = '<p>No reviews yet. Be the first to review!</p>';
+    reviewsList.innerHTML = '<div style="padding:1rem;background:var(--color-surface);border-radius:var(--r);color:var(--text2);font-size:0.9rem">No customer reviews yet for this product. Be the first to review after your order!</div>';
+  }
+
+  // Frequently Bought Together (complementary items from other categories)
+  const fbtSec = document.getElementById('pdpFbtSection');
+  const fbt = allProducts.filter(x => String(x._id || x.id) !== String(pid) && x.category !== p.category).slice(0, 4);
+  if (fbtSec) {
+    if (fbt.length) {
+      fbtSec.style.display = 'block';
+      renderProductGrid('pdpFrequentlyBought', fbt);
+    } else {
+      fbtSec.style.display = 'none';
+    }
   }
 
   // Related Products
@@ -619,6 +687,11 @@ function renderPdpPricing() {
   document.getElementById('pdpPrice').textContent = `₹${newPrice}`;
   const stickyPriceEl = document.getElementById('pdpStickyPrice');
   if (stickyPriceEl) stickyPriceEl.textContent = `₹${newPrice * currentQty}`;
+  const stickyMetaEl = document.getElementById('pdpStickyMeta');
+  if (stickyMetaEl) {
+    const wLabel = currentDetailWeight >= 1000 ? (currentDetailWeight / 1000) + 'kg' : currentDetailWeight + 'g';
+    stickyMetaEl.textContent = `${wLabel} × ${currentQty} · Total`;
+  }
   
   if (currentProduct.oldPrice) {
     const oldPrice = getPriceByWeight(currentProduct.oldPrice, currentDetailWeight);
@@ -733,16 +806,30 @@ function updateCartBadge() {
   if (sbbEl) sbbEl.textContent = total;
 }
 
+function updateWishlistBadge() {
+  const wb = document.getElementById('wishBadge');
+  if (!wb) return;
+  const count = wishlist.length;
+  wb.textContent = count;
+  wb.style.display = count > 0 ? 'flex' : 'none';
+}
+
 function getCartTotals() {
+  let productSavings = 0;
   const subtotal = cart.reduce((s,c) => {
-    // Use stored per-weight price if available, else fall back to product price
-    const itemPrice = c.price != null ? c.price : (findProduct(c.id)?.price || 0);
+    const p = findProduct(c.id);
+    const itemPrice = c.price != null ? c.price : (p?.price || 0);
+    if (p && p.oldPrice && p.oldPrice > getProductPricePerKg(p)) {
+      const oldPerUnit = getPriceByWeight(p.oldPrice, c.weight || 250);
+      if (oldPerUnit > itemPrice) productSavings += (oldPerUnit - itemPrice) * c.qty;
+    }
     return s + (itemPrice * c.qty);
   }, 0);
   const delivery = subtotal >= 499 ? 0 : 49;
   const discount = appliedCoupon ? appliedCoupon.discount : 0;
+  const totalSavings = productSavings + discount + (delivery === 0 && subtotal > 0 ? 49 : 0);
   const total    = Math.max(0, subtotal - discount) + delivery;
-  return { subtotal, delivery, discount, total };
+  return { subtotal, delivery, discount, productSavings, totalSavings, total };
 }
 
 function renderCart() {
@@ -752,20 +839,27 @@ function renderCart() {
     el.innerHTML = `<div style="grid-column:1/-1"><div class="empty-state"><div class="empty-icon"><i class="ph ph-shopping-cart"></i></div><h3>Your cart is empty</h3><p>Add some freshly made snacks!</p><button class="btn-primary" onclick="navigate('shop')">Browse Snacks →</button></div></div>`;
     return;
   }
-  const { subtotal, delivery, discount, total } = getCartTotals();
+  const { subtotal, delivery, discount, productSavings, totalSavings, total } = getCartTotals();
+  const freePct = Math.min(100, Math.round((subtotal / 499) * 100));
   el.innerHTML = `
     <div class="cart-items">
-      <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1.2rem;padding-bottom:0.8rem;border-bottom:1px solid var(--cream2)">${cart.length} Item${cart.length>1?'s':''}</h3>
+      <div class="free-delivery-bar">
+        ${delivery === 0
+          ? `<span><i class="ph-fill ph-check-circle" style="color:var(--color-success)"></i> You unlocked <strong>FREE Delivery</strong> (saved ₹49)!</span>`
+          : `<span>Add <strong>₹${499 - subtotal}</strong> more to unlock <strong>FREE Delivery</strong></span>`}
+        <div class="free-delivery-track"><div class="free-delivery-fill" style="width:${freePct}%"></div></div>
+      </div>
+      <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1rem;padding-bottom:0.7rem;border-bottom:1px solid var(--cream2)">${cart.length} Item${cart.length>1?'s':''}</h3>
       ${cart.map(c => {
         const p = findProduct(c.id);
         if (!p) return '';
         return `<div class="cart-item">
-          <div class="cart-item-img">
+          <div class="cart-item-img" onclick="openProduct('${p._id || p.id}')" style="cursor:pointer">
             ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="display:flex;align-items:center;justify-content:center;font-size:2rem;width:100%;height:100%"><i class="ph ph-popcorn"></i></div>'}
           </div>
           <div class="cart-item-info">
-            <div class="cart-item-name">${p.name}</div>
-            <div class="cart-item-meta">${p.category} · ${c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g'}</div>
+            <div class="cart-item-name" onclick="openProduct('${p._id || p.id}')" style="cursor:pointer;text-transform:capitalize">${safeSanitize(p.name)}</div>
+            <div class="cart-item-meta">${safeSanitize(p.category || 'Snacks')} · ${c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g'}</div>
             <div class="cart-qty">
               <button class="cart-qty-btn" aria-label="Decrease Quantity" onclick="updateCartQty('${c.key || c.id}',-1)">−</button>
               <div class="cart-qty-val">${c.qty}</div>
@@ -778,22 +872,23 @@ function renderCart() {
       }).join('')}
     </div>
     <div class="cart-summary">
-      <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1.2rem;padding-bottom:0.8rem;border-bottom:1px solid var(--cream2)">Order Summary</h3>
-      <div class="summary-row"><span>Subtotal</span><span>₹${subtotal}</span></div>
-      <div class="summary-row"><span>Delivery</span><span>${delivery===0?'<span style="color:green;font-weight:600">FREE</span>':'₹'+delivery}</span></div>
-      ${delivery>0?`<div style="font-size:0.78rem;color:var(--text2);margin-top:-0.4rem;margin-bottom:0.8rem">Add ₹${499-subtotal} more for free delivery</div>`:''}
-      ${discount>0?`<div class="summary-row" style="color:green;font-weight:600"><span>💸 Discount (${appliedCoupon.code})</span><span>−₹${discount}</span></div>`:''}
+      <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1.1rem;padding-bottom:0.7rem;border-bottom:1px solid var(--cream2)">Price Breakdown</h3>
+      <div class="summary-row"><span>Items Subtotal</span><span>₹${subtotal}</span></div>
+      ${productSavings > 0 ? `<div class="summary-row" style="color:var(--color-success);font-weight:600"><span>Product Savings</span><span>−₹${productSavings}</span></div>` : ''}
+      ${discount > 0 ? `<div class="summary-row" style="color:var(--color-success);font-weight:600"><span>Coupon (${safeSanitize(appliedCoupon.code)})</span><span>−₹${discount}</span></div>` : ''}
+      <div class="summary-row"><span>Delivery Charges</span><span>${delivery===0?'<span style="color:var(--color-success);font-weight:700">FREE</span>':'₹'+delivery}</span></div>
       <div class="promo-input">
-        <input type="text" id="promoInput" placeholder="Promo code" value="${appliedCoupon ? appliedCoupon.code : ''}"/>
+        <input type="text" id="promoInput" placeholder="Enter coupon code" value="${appliedCoupon ? safeSanitize(appliedCoupon.code) : ''}"/>
         <button onclick="${appliedCoupon ? 'removeCoupon()' : 'applyPromo()'}">${appliedCoupon ? '✕ Remove' : 'Apply'}</button>
       </div>
-      <div class="summary-row total"><span>Total</span><span>₹${total}</span></div>
-      <button class="btn-primary" style="width:100%;justify-content:center;margin-bottom:0.8rem;margin-top:0.5rem" onclick="navigate('checkout')">Proceed to Checkout →</button>
+      ${totalSavings > 0 ? `<div class="summary-row" style="background:rgba(30,126,52,0.08);padding:8px 10px;border-radius:8px;color:var(--color-success);font-weight:700;font-size:0.84rem"><span>Total Savings on this order</span><span>₹${totalSavings}</span></div>` : ''}
+      <div class="summary-row total"><span>Final Payable</span><span>₹${total}</span></div>
+      <button class="btn-primary cart-inline-checkout-btn" style="width:100%;justify-content:center;margin-bottom:0.8rem;margin-top:0.5rem" onclick="navigate('checkout')">Proceed to Checkout →</button>
       <button class="btn-outline" style="width:100%;justify-content:center" onclick="navigate('shop')">Continue Shopping</button>
     </div>
     <div class="cart-sticky-checkout">
       <div>
-        <div style="font-size:0.72rem;color:var(--text2)">Total Payable</div>
+        <div style="font-size:0.72rem;color:var(--text2)">${totalSavings > 0 ? `Saving ₹${totalSavings} · ` : ''}Total Payable</div>
         <div style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">₹${total}</div>
       </div>
       <button class="btn-primary" style="flex:1;padding:12px 18px" onclick="navigate('checkout')">Checkout →</button>
@@ -837,6 +932,10 @@ async function loadActiveCouponBanner() {
     if (!active.length) return;
     const c = active[0];
     const label = c.type === 'percent' ? `${c.discount}% Off` : `₹${c.discount} Off`;
+    const ann = document.getElementById('announcementBar');
+    if (ann) {
+      ann.innerHTML = `<span><i class="ph ph-sparkle"></i> Use code <strong>${safeSanitize(c.code)}</strong> for ${label} · Free Delivery Above ₹499</span>`;
+    }
     const banner = document.getElementById('ctaBanner');
     if (banner) {
       banner.innerHTML = `
@@ -1252,47 +1351,86 @@ async function openOrderDetail(orderId) {
   contentEl.innerHTML = renderOrderDetailHTML(order);
 }
 
+function resolveShipmentStepIndex(o) {
+  const sr = String(o.shiprocketStatus || '').toUpperCase();
+  if (sr.includes('DELIVERED')) return 4;
+  if (sr.includes('OUT FOR DELIVERY')) return 3;
+  if (sr.includes('SHIPPED') || sr.includes('IN TRANSIT') || sr.includes('PICKED UP') || sr.includes('DISPATCH')) return 2;
+
+  const st = String(o.status || 'confirmed').toLowerCase();
+  if (st === 'delivered') return 4;
+  if (st === 'out_for_delivery') return 3;
+  if (st === 'shipped' || o.awbCode) return 2;
+  if (st === 'preparing' || st === 'packed') return 1;
+  return 0;
+}
+
+function formatEstimatedDelivery(o) {
+  if (o.status === 'delivered') return 'Delivered';
+  if (o.status === 'cancelled') return 'Cancelled';
+  if (o.estimatedDelivery) {
+    const parsed = new Date(o.estimatedDelivery);
+    if (!isNaN(parsed.getTime())) {
+      return parsed.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' });
+    }
+    return safeSanitize(o.estimatedDelivery);
+  }
+  return o.awbCode ? 'Tracked via Courier' : 'Updated once shipped';
+}
+
 function renderOrderDetailHTML(o) {
   const orderId = o.id || o.orderId || '—';
-  const statusSteps = ['confirmed','preparing','packed','out_for_delivery','delivered'];
-  const stepEmojis  = ['<i class="ph ph-check-circle"></i>','<i class="ph ph-chef-hat"></i>','<i class="ph ph-package"></i>','<i class="ph ph-truck"></i>','<i class="ph ph-house"></i>'];
-  const stepLabels  = ['Order Confirmed','Preparing','Packed','Out for Delivery','Delivered'];
-  const stepTimes   = ['Received','~30 min','~1 hr','~2 hrs','Done'];
-  const currentIdx  = Math.max(0, statusSteps.indexOf(o.status || 'confirmed'));
-  const est = o.estimatedDelivery
-    ? new Date(o.estimatedDelivery).toLocaleString('en-IN',{weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})
-    : 'Today by 6 PM';
+  const isCancelled = String(o.status || '').toLowerCase() === 'cancelled';
+  const steps = [
+    { label: 'Order Confirmed',  icon: 'ph-check-circle', detail: 'Order received by Swamy Bakery' },
+    { label: 'Processing',       icon: 'ph-chef-hat',     detail: 'Freshly prepared & packed in kitchen' },
+    { label: 'Shipped',          icon: 'ph-package',      detail: o.courierName ? `Dispatched via ${safeSanitize(o.courierName)}` : 'Handed over to courier partner' },
+    { label: 'Out for Delivery', icon: 'ph-truck',        detail: 'Courier is on the way to you' },
+    { label: 'Delivered',        icon: 'ph-house',        detail: 'Delivered to your doorstep' },
+  ];
+  const currentIdx = resolveShipmentStepIndex(o);
+  const est = formatEstimatedDelivery(o);
 
   return `
-    <div style="background:var(--white);border-radius:var(--r-lg);padding:1.4rem 1.5rem;box-shadow:var(--shadow);margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.8rem">
-      <div><div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange)">Order ID</div><div style="font-size:1.1rem;font-weight:700;color:var(--brown);font-family:'Playfair Display',serif">#${orderId}</div></div>
-      <div style="text-align:center"><div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange)">Total</div><div style="font-size:1.1rem;font-weight:700;color:var(--brown)">₹${o.total||0}</div></div>
-      <div style="text-align:center"><div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange)">Payment</div><div style="font-size:0.9rem;font-weight:600;color:var(--brown)">${(o.payment?.method||'cod').toUpperCase()}</div></div>
-      <div style="text-align:right"><div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange)">Est. Delivery</div><div style="font-size:0.85rem;font-weight:600;color:var(--brown)">${est}</div></div>
+    <div style="background:var(--white);border-radius:var(--r-lg);padding:1.25rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border);margin-bottom:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.8rem">
+      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Order ID</div><div style="font-size:1.05rem;font-weight:700;color:var(--brown);font-family:'Playfair Display',serif">#${safeSanitize(orderId)}</div></div>
+      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Total</div><div style="font-size:1.05rem;font-weight:700;color:var(--brown)">₹${o.total||0}</div></div>
+      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Payment</div><div style="font-size:0.9rem;font-weight:600;color:var(--brown)">${safeSanitize((o.payment?.method||'cod').toUpperCase())}</div></div>
+      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Delivery Status</div><div style="font-size:0.85rem;font-weight:600;color:var(--brown)">${est}</div></div>
     </div>
-    <div style="background:var(--white);border-radius:var(--radius-lg);padding:1.5rem;box-shadow:var(--shadow);margin-bottom:1rem">
-      <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange);margin-bottom:1.2rem">🔴 Live Status</div>
-      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:2px">
-        ${statusSteps.map((s,i) => `
-          <div style="flex:1;text-align:center">
-            <div style="width:40px;height:40px;border-radius:50%;margin:0 auto 6px;display:flex;align-items:center;justify-content:center;font-size:1rem;background:${i<currentIdx?'var(--orange)':i===currentIdx?'var(--brown)':'var(--cream2)'};color:${i<=currentIdx?'white':'var(--text2)'};${i===currentIdx?'animation:pulse 2s infinite':''}">${i<=currentIdx?stepEmojis[i]:'○'}</div>
-            <div style="font-size:0.6rem;color:${i===currentIdx?'var(--brown)':i<currentIdx?'var(--orange)':'var(--text2)'};font-weight:${i<=currentIdx?'700':'400'};line-height:1.3">${stepLabels[i]}</div>
-          </div>
-          ${i<4?`<div style="flex:0 0 8px;height:3px;border-radius:2px;background:${i<currentIdx?'var(--orange)':'var(--cream2)'};margin-bottom:26px"></div>`:''}
-        `).join('')}
+    <div style="background:var(--white);border-radius:var(--r-lg);padding:1.35rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border);margin-bottom:1rem">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:1rem">
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Shipment Timeline</div>
+        ${o.awbCode ? `<span style="font-size:0.75rem;font-weight:600;background:var(--color-surface);padding:3px 10px;border-radius:999px;color:var(--color-primary)">AWB: ${safeSanitize(o.awbCode)}</span>` : ''}
       </div>
-      <div style="margin-top:1rem;background:var(--orange-pale);border-radius:var(--radius);padding:0.8rem 1rem;font-size:0.88rem;color:var(--brown);font-weight:600;text-align:center"><i class="ph ph-clock"></i> ${stepLabels[currentIdx]} — ${stepTimes[currentIdx]}</div>
+      ${isCancelled ? `<div style="padding:1rem;background:rgba(201,42,42,0.1);color:#C92A2A;border-radius:var(--r);font-weight:700;text-align:center">This order has been cancelled.</div>` : `
+      <div class="shipment-timeline">
+        ${steps.map((st, i) => {
+          const stateClass = i < currentIdx ? 'done' : (i === currentIdx ? 'current' : 'pending');
+          return `
+            <div class="timeline-step ${stateClass}">
+              <div class="timeline-track">
+                <div class="timeline-dot"><i class="ph ${st.icon}"></i></div>
+                <div class="timeline-line"></div>
+              </div>
+              <div class="timeline-body">
+                <div class="timeline-title">${st.label}</div>
+                <div class="timeline-meta">${i === currentIdx && o.shiprocketStatus ? safeSanitize(o.shiprocketStatus) : st.detail}</div>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>`}
     </div>
     <div class="order-details-grid">
-      <div style="background:var(--white);border-radius:var(--radius-lg);padding:1.4rem;box-shadow:var(--shadow)">
-        <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange);margin-bottom:1rem">Items Ordered</div>
-        ${(o.items||[]).map(i=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--cream2)"><div style="width:40px;height:40px;border-radius:8px;background:var(--cream2);overflow:hidden;flex-shrink:0">${i.image?`<img src="${i.image}" loading="lazy" style="width:100%;height:100%;object-fit:cover" onerror="this.parentElement.innerHTML='<i class="ph ph-popcorn"></i>'"/>`:'<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1rem"><i class="ph ph-popcorn"></i></div>'}</div><div style="flex:1;min-width:0"><div style="font-size:0.85rem;font-weight:600;color:var(--brown);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${i.name}</div><div style="font-size:0.72rem;color:var(--text2)">${i.weight||''} × ${i.qty||1}</div></div><div style="font-weight:700;color:var(--brown);font-size:0.85rem;flex-shrink:0">₹${(i.price||0)*(i.qty||1)}</div></div>`).join('')}
-        <div style="display:flex;justify-content:space-between;font-size:0.82rem;color:var(--text2);margin-top:0.6rem"><span>Delivery</span><span style="color:${(o.deliveryCharge||0)===0?'green':'inherit'}">${(o.deliveryCharge||0)===0?'FREE':'₹'+(o.deliveryCharge)}</span></div>
+      <div style="background:var(--white);border-radius:var(--r-lg);padding:1.3rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border)">
+        <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta);margin-bottom:0.9rem">Items Ordered</div>
+        ${(o.items||[]).map(i=>`<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--cream2)"><div style="width:40px;height:40px;border-radius:8px;background:var(--cream2);overflow:hidden;flex-shrink:0">${i.image?`<img src="${i.image}" loading="lazy" style="width:100%;height:100%;object-fit:cover" onerror="this.parentElement.innerHTML='<i class=\\'ph ph-popcorn\\'></i>'"/>`:'<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1rem"><i class="ph ph-popcorn"></i></div>'}</div><div style="flex:1;min-width:0"><div style="font-size:0.85rem;font-weight:600;color:var(--brown);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${safeSanitize(i.name)}</div><div style="font-size:0.72rem;color:var(--text2)">${safeSanitize(i.weight||'')} × ${i.qty||1}</div></div><div style="font-weight:700;color:var(--brown);font-size:0.85rem;flex-shrink:0">₹${(i.price||0)*(i.qty||1)}</div></div>`).join('')}
+        <div style="display:flex;justify-content:space-between;font-size:0.82rem;color:var(--text2);margin-top:0.6rem"><span>Delivery</span><span style="color:${(o.deliveryCharge||0)===0?'var(--color-success)':'inherit'}">${(o.deliveryCharge||0)===0?'FREE':'₹'+(o.deliveryCharge)}</span></div>
         <div style="display:flex;justify-content:space-between;font-weight:700;color:var(--brown);margin-top:4px;padding-top:6px;border-top:1px solid var(--cream2)"><span>Total</span><span>₹${o.total||0}</span></div>
       </div>
-      <div style="background:var(--white);border-radius:var(--radius-lg);padding:1.4rem;box-shadow:var(--shadow)">
-        <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange);margin-bottom:1rem">Delivery Address</div>
-        ${o.address?`<div style="font-weight:600;color:var(--brown);margin-bottom:6px">${o.address.firstName||''} ${o.address.lastName||''}</div><div style="font-size:0.85rem;color:var(--text2);line-height:1.8">${o.address.line1||''}${o.address.line2?'<br>'+o.address.line2:''}<br>${o.address.city||''}, ${o.address.state||''} – ${o.address.pincode||''}<br><i class="ph ph-phone"></i> ${o.address.phone||''}</div>`:'<p style="color:var(--text2);font-size:0.85rem">Address not available</p>'}
+      <div style="background:var(--white);border-radius:var(--r-lg);padding:1.3rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border)">
+        <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta);margin-bottom:0.9rem">Delivery Address</div>
+        ${o.address?`<div style="font-weight:600;color:var(--brown);margin-bottom:6px">${safeSanitize(o.address.firstName||'')} ${safeSanitize(o.address.lastName||'')}</div><div style="font-size:0.85rem;color:var(--text2);line-height:1.8">${safeSanitize(o.address.line1||'')}${o.address.line2?'<br>'+safeSanitize(o.address.line2):''}<br>${safeSanitize(o.address.city||'')}, ${safeSanitize(o.address.state||'')} – ${safeSanitize(o.address.pincode||'')}<br><i class="ph ph-phone"></i> ${safeSanitize(o.address.phone||'')}</div>`:'<p style="color:var(--text2);font-size:0.85rem">Address not available</p>'}
       </div>
     </div>
     <div style="text-align:center;padding-bottom:1.5rem"><button class="btn-primary" onclick="navigate('shop')" style="font-size:0.88rem">Continue Shopping →</button></div>`;
@@ -1305,13 +1443,11 @@ function renderOrderSuccess(order) {
   const orderId = order.id || order.orderId || '—';
   const idEl = document.getElementById('successOrderId');
   if (idEl) idEl.textContent = 'Order #' + orderId;
-  const est = order.estimatedDelivery
-    ? new Date(order.estimatedDelivery).toLocaleString('en-IN', { weekday:'short', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })
-    : 'Today by 6 PM';
+  const est = formatEstimatedDelivery(order);
   const statusSteps = ['confirmed','preparing','packed','out_for_delivery','delivered'];
   const stepEmojis  = ['<i class="ph ph-check-circle"></i>','<i class="ph ph-chef-hat"></i>','<i class="ph ph-package"></i>','<i class="ph ph-truck"></i>','<i class="ph ph-house"></i>'];
-  const stepLabels  = ['Order Confirmed','Preparing in Kitchen','Packed & Ready','Out for Delivery','Delivered'];
-  const currentIdx  = statusSteps.indexOf(order.status || 'confirmed');
+  const stepLabels  = ['Order Confirmed','Processing','Shipped','Out for Delivery','Delivered'];
+  const currentIdx  = resolveShipmentStepIndex(order);
   const body = document.getElementById('orderSuccessBody');
   if (!body) return;
   body.innerHTML = `
@@ -1357,53 +1493,170 @@ function renderOrderSuccess(order) {
 // ============================================================
 // ACCOUNT PAGE
 // ============================================================
+let _accountSection = null;
+function toggleAccountSection(sec) {
+  _accountSection = _accountSection === sec ? null : sec;
+  renderAccount();
+}
+
 function renderAccount() {
   const el = document.getElementById('accountContent');
   if (!el) return;
   const savedAddrs = getSavedAddresses();
+  const initials = authUser?.name
+    ? authUser.name.split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase()
+    : 'SB';
+
   el.innerHTML = `
     <div class="account-card">
-      ${authUser ? `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-          <div>
-            <div style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">${safeSanitize(authUser.name)}</div>
-            <div style="font-size:0.85rem;color:var(--text2)">${safeSanitize(authUser.email)}${authUser.phone ? ' · ' + safeSanitize(authUser.phone) : ''}</div>
-          </div>
-          <button class="btn-outline btn-sm" onclick="handleLoginClick()">Logout</button>
-        </div>` : `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-          <div>
+      <div class="account-profile-header">
+        <div class="account-avatar">${safeSanitize(initials)}</div>
+        <div style="flex:1;min-width:0">
+          ${authUser ? `
+            <div style="font-size:1.1rem;font-weight:700;color:var(--color-primary)">${safeSanitize(authUser.name)}</div>
+            <div style="font-size:0.82rem;color:var(--text2);word-break:break-word">${safeSanitize(authUser.email)}${authUser.phone ? ' · ' + safeSanitize(authUser.phone) : ''}</div>
+          ` : `
             <div style="font-size:1.05rem;font-weight:700;color:var(--color-primary)">Welcome to Swamy Bakery</div>
-            <div style="font-size:0.85rem;color:var(--text2)">Sign in to sync your orders across devices</div>
-          </div>
-          <button class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>
-        </div>`}
-    </div>
-
-    <div class="account-card">
-      <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.8rem">Saved Addresses (${savedAddrs.length})</h3>
-      ${savedAddrs.length ? savedAddrs.map((a, i) => `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:0.65rem 0;border-bottom:1px solid var(--color-border);font-size:0.85rem">
-          <div><strong>${safeSanitize(a.firstName)} ${safeSanitize(a.lastName || '')}</strong><div style="color:var(--text2)">${safeSanitize(a.line1)}, ${safeSanitize(a.city)} – ${safeSanitize(a.pincode)}</div></div>
-          <button type="button" class="remove-btn" onclick="removeSavedAddress(${i})">Remove</button>
-        </div>`).join('') : '<p style="font-size:0.85rem;color:var(--text2)">No saved addresses yet. Save one during checkout.</p>'}
-    </div>
-
-    <div class="account-card">
-      <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.8rem">Notification Preferences &amp; App</h3>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <button type="button" class="btn-primary btn-sm" onclick="enablePushNotifications()">Enable Order &amp; Offer Alerts</button>
-        <button type="button" class="btn-outline btn-sm" onclick="promptPwaInstall()">Install App</button>
+            <div style="font-size:0.82rem;color:var(--text2)">Sign in to sync orders &amp; faster checkout</div>
+          `}
+        </div>
+        ${!authUser ? `<button class="btn-primary btn-sm" onclick="openLogin()">Login</button>` : ''}
       </div>
     </div>
 
-    <div class="account-menu">
-      <button class="account-menu-item" onclick="navigate('myorders')"><span><i class="ph ph-package"></i> My Orders &amp; Tracking</span><span>›</span></button>
-      <a class="account-menu-item" href="https://wa.me/919080729355" target="_blank" rel="noopener"><span><i class="ph ph-whatsapp-logo"></i> WhatsApp Support (+91 9080729355)</span><span>›</span></a>
-      <button class="account-menu-item" onclick="navigate('contact')"><span><i class="ph ph-phone"></i> Contact Support</span><span>›</span></button>
-      <button class="account-menu-item" onclick="navigate('privacy')"><span><i class="ph ph-shield-check"></i> Privacy Policy</span><span>›</span></button>
-      <button class="account-menu-item" onclick="navigate('terms')"><span><i class="ph ph-file-text"></i> Terms &amp; Conditions</span><span>›</span></button>
-    </div>`;
+    <div class="account-menu-grid">
+      <button type="button" class="account-menu-card" onclick="toggleAccountSection('profile')">
+        <div class="account-menu-icon"><i class="ph ph-user-circle"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">My Profile</div>
+          <div class="account-menu-sub">${authUser ? safeSanitize(authUser.email) : 'Sign in or create account'}</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="navigate('myorders')">
+        <div class="account-menu-icon"><i class="ph ph-package"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">My Orders</div>
+          <div class="account-menu-sub">Track shipments &amp; order history</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="toggleAccountSection('addresses')">
+        <div class="account-menu-icon"><i class="ph ph-map-pin"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Saved Addresses</div>
+          <div class="account-menu-sub">${savedAddrs.length} saved address${savedAddrs.length === 1 ? '' : 'es'}</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="navigate('wishlist')">
+        <div class="account-menu-icon"><i class="ph ph-heart"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Wishlist</div>
+          <div class="account-menu-sub">${wishlist.length} saved snack${wishlist.length === 1 ? '' : 's'}</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="toggleAccountSection('notifications')">
+        <div class="account-menu-icon"><i class="ph ph-bell-ringing"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Notification Preferences</div>
+          <div class="account-menu-sub">Order alerts &amp; app install</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="toggleAccountSection('support')">
+        <div class="account-menu-icon"><i class="ph ph-headset"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Help &amp; Support</div>
+          <div class="account-menu-sub">WhatsApp &amp; store contact</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      <button type="button" class="account-menu-card" onclick="toggleAccountSection('privacy')">
+        <div class="account-menu-icon"><i class="ph ph-shield-check"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Privacy &amp; Security</div>
+          <div class="account-menu-sub">Policies, shipping &amp; terms</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
+      ${authUser ? `
+      <button type="button" class="account-menu-card danger" onclick="handleLoginClick()">
+        <div class="account-menu-icon"><i class="ph ph-sign-out"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Logout</div>
+          <div class="account-menu-sub">Sign out of your account</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>` : `
+      <button type="button" class="account-menu-card" onclick="openLogin()">
+        <div class="account-menu-icon"><i class="ph ph-sign-in"></i></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">Login / Sign Up</div>
+          <div class="account-menu-sub">Access synced orders</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>`}
+    </div>
+
+    ${_accountSection === 'profile' ? `
+      <div class="account-panel">
+        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.6rem">Profile Details</h3>
+        ${authUser ? `
+          <p style="font-size:0.88rem;color:var(--text2);line-height:1.8">
+            <strong>Name:</strong> ${safeSanitize(authUser.name)}<br>
+            <strong>Email:</strong> ${safeSanitize(authUser.email)}<br>
+            <strong>Phone:</strong> ${safeSanitize(authUser.phone || 'Not provided')}
+          </p>` : `<p style="font-size:0.88rem;color:var(--text2);margin-bottom:0.8rem">You are browsing as a guest.</p><button class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>`}
+      </div>` : ''}
+
+    ${_accountSection === 'addresses' ? `
+      <div class="account-panel">
+        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.6rem">Saved Addresses (${savedAddrs.length})</h3>
+        ${savedAddrs.length ? savedAddrs.map((a, i) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:0.65rem 0;border-bottom:1px solid var(--color-border);font-size:0.85rem">
+            <div><strong>${safeSanitize(a.firstName)} ${safeSanitize(a.lastName || '')}</strong><div style="color:var(--text2)">${safeSanitize(a.line1)}, ${safeSanitize(a.city)} – ${safeSanitize(a.pincode)}</div></div>
+            <button type="button" class="remove-btn" onclick="removeSavedAddress(${i})">Remove</button>
+          </div>`).join('') : '<p style="font-size:0.85rem;color:var(--text2)">No saved addresses yet. Save one during checkout.</p>'}
+      </div>` : ''}
+
+    ${_accountSection === 'notifications' ? `
+      <div class="account-panel">
+        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Notification Preferences &amp; App</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn-primary btn-sm" onclick="enablePushNotifications()">Enable Order &amp; Offer Alerts</button>
+          <button type="button" class="btn-outline btn-sm" onclick="promptPwaInstall()">Install App</button>
+        </div>
+      </div>` : ''}
+
+    ${_accountSection === 'support' ? `
+      <div class="account-panel">
+        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Help &amp; Support</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <a class="btn-primary btn-sm" href="https://wa.me/919080729355" target="_blank" rel="noopener"><i class="ph ph-whatsapp-logo"></i> WhatsApp (+91 9080729355)</a>
+          <button type="button" class="btn-outline btn-sm" onclick="navigate('contact')">Contact Form</button>
+        </div>
+      </div>` : ''}
+
+    ${_accountSection === 'privacy' ? `
+      <div class="account-panel">
+        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Policies &amp; Security</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-outline btn-sm" onclick="navigate('privacy')">Privacy Policy</button>
+          <button type="button" class="btn-outline btn-sm" onclick="navigate('shipping')">Shipping Policy</button>
+          <button type="button" class="btn-outline btn-sm" onclick="navigate('terms')">Terms &amp; Conditions</button>
+          <button type="button" class="btn-outline btn-sm" onclick="navigate('refund')">Return &amp; Refund</button>
+        </div>
+      </div>` : ''}
+  `;
 }
 
 function removeSavedAddress(idx) {
@@ -1420,9 +1673,17 @@ function toggleWishlist(event, pid) {
   if (event) event.stopPropagation();
   const key = String(pid);
   const idx = wishlist.indexOf(key);
+  const added = idx === -1;
   if (idx > -1) { wishlist.splice(idx,1); showToast('Removed from wishlist'); }
   else { wishlist.push(key); showToast('Added to wishlist <i class="ph ph-heart"></i>'); }
   localStorage.setItem('swamy_wish', JSON.stringify(wishlist));
+  updateWishlistBadge();
+  const cardBtn = document.querySelector(`#card-${pid} .wishlist-btn`);
+  if (cardBtn) cardBtn.classList.toggle('active', added);
+  const pdpBtn = document.getElementById('pdpWishBtn');
+  if (pdpBtn && currentProduct && String(getProductId(currentProduct)) === key) {
+    pdpBtn.innerHTML = added ? '<i class="ph-fill ph-heart" style="color:var(--color-cta)"></i>' : '<i class="ph ph-heart"></i>';
+  }
 }
 
 function renderWishlist() {
@@ -1674,6 +1935,7 @@ function showHeroSlide(n) {
 // ============================================================
 initHome();
 updateCartBadge();
+updateWishlistBadge();
 updateLoginUI();
 
 const initialHash = window.location.hash.replace('#', '');
