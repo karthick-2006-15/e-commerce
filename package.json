@@ -1,0 +1,12 @@
+{
+  "name": "swamybakery",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Swamy Bakery E-Commerce Monolith (delegates to backend/)",
+  "scripts": {
+    "postinstall": "npm --prefix backend install --omit=dev",
+    "build": "npm --prefix backend install",
+    "start": "npm --prefix backend start",
+    "test": "npm --prefix backend test"
+  }
+}
