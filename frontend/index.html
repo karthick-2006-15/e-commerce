@@ -18,7 +18,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
 <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css?v=2">
+<link rel="stylesheet" href="/styles.css?v=4">
   <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
 
@@ -62,15 +62,24 @@
 </head>
 <body>
 
-<!-- STICKY BOTTOM BAR (mobile only) -->
-<div class="sticky-bottom-bar" id="stickyBar">
-  <button class="sbb-cart" onclick="navigate('cart')">
-    <svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 01-8 0"/></svg>
-    Cart
-    <span class="sbb-cart-badge" id="sbbBadge">0</span>
+<!-- FIXED 5-TAB MOBILE BOTTOM NAVIGATION -->
+<nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+  <button type="button" class="mbn-item active" id="mbn-home" onclick="navigate('home')">
+    <i class="ph ph-house"></i><span>Home</span>
   </button>
-  <button class="sbb-order" onclick="navigate('shop')"><i class="ph ph-shopping-cart"></i> Order Now</button>
-</div>
+  <button type="button" class="mbn-item" id="mbn-shop" onclick="navigate('shop')">
+    <i class="ph ph-storefront"></i><span>Shop</span>
+  </button>
+  <button type="button" class="mbn-item" id="mbn-categories" onclick="navigateToCategories()">
+    <i class="ph ph-squares-four"></i><span>Categories</span>
+  </button>
+  <button type="button" class="mbn-item" id="mbn-myorders" onclick="navigate('myorders')">
+    <i class="ph ph-package"></i><span>Orders</span>
+  </button>
+  <button type="button" class="mbn-item" id="mbn-account" onclick="navigate('account')">
+    <i class="ph ph-user"></i><span>Account</span>
+  </button>
+</nav>
 
 <nav class="nav" id="mainNav">
   <div class="nav-inner">
@@ -113,6 +122,15 @@
 <!-- HOME -->
 <main id="mainContent">
 <div class="page active" id="page-home">
+  <!-- MOBILE DELIVERY & SEARCH STRIP -->
+  <div class="mobile-top-discovery">
+    <div class="delivery-pill"><i class="ph ph-map-pin"></i> <span>Delivering Pan-India · <strong>Kanyakumari Kitchen (629802)</strong></span></div>
+    <form class="home-search-bar" onsubmit="handleHomeSearch(event)">
+      <i class="ph ph-magnifying-glass"></i>
+      <input type="search" id="homeSearchInput" placeholder="Search murukku, mixture, banana chips..." aria-label="Search snacks"/>
+      <button type="submit">Search</button>
+    </form>
+  </div>
   <section class="hero-carousel" id="heroCarousel">
     <div class="hero-slides" id="heroSlides">
       <!-- Slide 1 -->
@@ -206,7 +224,49 @@
         <div style="background:var(--white);border-radius:var(--r-lg);overflow:hidden"><div class="skeleton" style="aspect-ratio:1"></div><div style="padding:1.3rem"><div class="skeleton" style="height:12px;width:50%;margin-bottom:8px"></div><div class="skeleton" style="height:18px;margin-bottom:8px"></div><div class="skeleton" style="height:12px;width:35%"></div></div></div>
         <div style="background:var(--white);border-radius:var(--r-lg);overflow:hidden"><div class="skeleton" style="aspect-ratio:1"></div><div style="padding:1.3rem"><div class="skeleton" style="height:12px;width:50%;margin-bottom:8px"></div><div class="skeleton" style="height:18px;margin-bottom:8px"></div><div class="skeleton" style="height:12px;width:35%"></div></div></div>
       </div>
-      <div style="text-align:center;margin-top:3rem"><button class="btn-primary" onclick="navigate('shop')">View All Snacks →</button></div>
+      <div style="text-align:center;margin-top:2rem"><button class="btn-primary" onclick="navigate('shop')">View All Snacks →</button></div>
+    </div>
+  </section>
+
+  <!-- SPECIAL OFFERS -->
+  <section class="section bg-cream2" id="specialOffersSection">
+    <div class="section-inner">
+      <div class="section-header-row">
+        <div>
+          <div class="section-eyebrow">Special Offers</div>
+          <h2 class="section-title">Value Deals &amp; Combos</h2>
+        </div>
+        <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
+      </div>
+      <div class="products-grid" id="specialOffersProducts"></div>
+    </div>
+  </section>
+
+  <!-- POPULAR SNACKS -->
+  <section class="section" id="popularSnacksSection">
+    <div class="section-inner">
+      <div class="section-header-row">
+        <div>
+          <div class="section-eyebrow">Popular Snacks</div>
+          <h2 class="section-title">Customer Favourites</h2>
+        </div>
+        <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
+      </div>
+      <div class="products-grid" id="popularSnacksProducts"></div>
+    </div>
+  </section>
+
+  <!-- NEW ARRIVALS -->
+  <section class="section bg-cream2" id="newArrivalsSection">
+    <div class="section-inner">
+      <div class="section-header-row">
+        <div>
+          <div class="section-eyebrow">New Arrivals</div>
+          <h2 class="section-title">Freshly Added Batches</h2>
+        </div>
+        <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
+      </div>
+      <div class="products-grid" id="newArrivalsProducts"></div>
     </div>
   </section>
 
@@ -272,7 +332,7 @@
         <div class="pdp-meta">
           <span class="pdp-rating" id="pdpRating"></span>
           <span class="pdp-reviews" id="pdpReviewCount"></span>
-          <span class="trust-badge" style="margin-left:auto"><i class="ph ph-shield-check"></i> FSSAI Certified</span>
+          <span class="pdp-stock-badge" id="pdpStockBadge">In Stock</span>
         </div>
         <div class="pdp-pricing">
           <span class="pdp-price" id="pdpPrice"></span>
@@ -318,10 +378,18 @@
     </div>
 
     <!-- Related Products -->
-    <div style="margin-top:5rem">
-      <h2 style="font-size:1.8rem;color:var(--brown);margin-bottom:1.5rem">Frequently Bought Together</h2>
+    <div style="margin-top:3rem">
+      <h2 style="font-size:1.6rem;color:var(--brown);margin-bottom:1.2rem">Related Products</h2>
       <div class="products-grid" id="pdpRelatedProducts"></div>
     </div>
+  </div>
+  <!-- PDP Sticky Mobile Add to Cart -->
+  <div class="pdp-sticky-bar" id="pdpStickyBar">
+    <div>
+      <div style="font-size:0.72rem;color:var(--text2)">Total Price</div>
+      <div id="pdpStickyPrice" style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">₹0</div>
+    </div>
+    <button class="btn-primary" id="pdpStickyAddBtn" style="flex:1;padding:12px 20px">Add to Cart</button>
   </div>
 </div>
 
@@ -546,46 +614,6 @@
   <div style="max-width:760px;margin:0 auto;padding:2.5rem 2rem" id="orderSuccessBody"></div>
 </div>
 
-<footer>
-  <div class="footer-inner">
-    <div class="footer-grid">
-      <div class="footer-brand">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:0.2rem">
-          <div style="width:40px;height:40px;background:linear-gradient(135deg,var(--orange),var(--orange2));border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px;box-shadow:0 4px 16px rgba(232,99,42,0.30)"><i class="ph ph-cookie"></i></div>
-          <div style="font-family:'Playfair Display',serif;font-size:1.3rem;color:var(--cream);font-weight:700">Swamy Bakery</div>
-        </div>
-        <p>Freshly made snacks, delivered to your door since 2000. Pure ingredients. Pure love.</p>
-      </div>
-      <div class="footer-col"><h3>Quick Links</h3><ul class="footer-links"><li><a href="#home" onclick="navigate('home');return false;">Home</a></li><li><a href="#shop" onclick="navigate('shop');return false;">Shop</a></li><li><a href="#about" onclick="navigate('about');return false;">About Us</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact</a></li><li><a href="#myorders" onclick="navigate('myorders');return false;">My Orders</a></li></ul></div>
-      <div class="footer-col"><h3>Categories</h3><ul class="footer-links"><li><a href="#shop" onclick="filterByCategory('Murukku');return false;">Murukku</a></li><li><a href="#shop" onclick="filterByCategory('Mixture');return false;">Mixture</a></li><li><a href="#shop" onclick="filterByCategory('Sweets');return false;">Indian Sweets</a></li><li><a href="#shop" onclick="filterByCategory('Cakes');return false;">Cakes</a></li><li><a href="#shop" onclick="filterByCategory('Cookies');return false;">Cookies</a></li></ul></div>
-      <div class="footer-col"><h3>Support</h3><ul class="footer-links"><li><a href="#contact" onclick="navigate('contact');return false;">FAQs</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Return Policy</a></li><li><a href="#privacy" onclick="navigate('privacy');return false;">Privacy Policy</a></li><li><a href="#shipping" onclick="navigate('shipping');return false;">Shipping Policy</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Terms & Conditions</a></li></ul></div>
-    </div>
-
-    <hr class="footer-divider"/>
-    <div id="pwaBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,252,247,0.08);border:1px solid rgba(201,150,43,0.35);border-radius:12px;padding:12px 16px;margin-bottom:1.5rem">
-      <div style="font-size:0.84rem;color:var(--color-background)">
-        <strong style="color:var(--color-accent)">Swamy Bakery App & Alerts</strong>
-        <div id="pwaStatusText" style="font-size:0.78rem;color:var(--color-surface);opacity:0.9;margin-top:2px">Get live order tracking alerts &amp; optional festive offers.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <button id="pwaInstallBtn" type="button" onclick="promptPwaInstall()" style="display:none;background:var(--color-accent);color:var(--color-primary);font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Install App</button>
-        <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--color-surface);cursor:pointer">
-          <input type="checkbox" id="promoOptInChk" style="accent-color:var(--color-accent)"/> Promo Offers
-        </label>
-        <button id="pushOptInBtn" type="button" onclick="enablePushNotifications()" style="background:#C43E0C;color:#FFFFFF;font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Enable Notifications</button>
-      </div>
-    </div>
-    <div class="footer-bottom">
-      <p>© 2025 Swamy Bakery. All rights reserved. Made with <i class="ph ph-heart"></i> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
-      <div class="footer-trust">
-        <span class="trust-badge"><i class="ph ph-lock-key"></i> Secure Payments</span>
-        <span class="trust-badge"><i class="ph ph-truck"></i> Fast Delivery</span>
-        <span class="trust-badge"><i class="ph ph-check-circle"></i> FSSAI Certified</span>
-      </div>
-    </div>
-  </div>
-</footer>
-
     <!-- SHIPPING POLICY -->
 <div class="page" id="page-shipping">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
@@ -799,7 +827,58 @@
     <p>For any further questions regarding your order, please reach out to us:<br>Email: swamybakery3@gmail.com<br>Phone/WhatsApp: +91 9080729355</p>
   </div>
 </div>
+
+<!-- ACCOUNT PAGE -->
+<div class="page" id="page-account">
+  <div style="background:var(--cream2);padding:2rem 1.25rem;border-bottom:1px solid var(--color-border)">
+    <div style="max-width:900px;margin:0 auto">
+      <h1 style="font-size:1.75rem;color:var(--color-primary);margin-bottom:0.25rem">My Account</h1>
+      <p style="color:var(--text2);font-size:0.9rem">Manage your profile, orders, addresses &amp; notifications</p>
+    </div>
+  </div>
+  <div style="max-width:900px;margin:0 auto;padding:1.5rem 1.25rem" id="accountContent"></div>
+</div>
 </main>
+
+<footer>
+  <div class="footer-inner">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:0.2rem">
+          <div style="width:40px;height:40px;background:linear-gradient(135deg,var(--orange),var(--orange2));border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px;box-shadow:0 4px 16px rgba(232,99,42,0.30)"><i class="ph ph-cookie"></i></div>
+          <div style="font-family:'Playfair Display',serif;font-size:1.3rem;color:var(--cream);font-weight:700">Swamy Bakery</div>
+        </div>
+        <p>Freshly made snacks, delivered to your door since 2000. Pure ingredients. Pure love.</p>
+      </div>
+      <div class="footer-col"><h3>Quick Links</h3><ul class="footer-links"><li><a href="#home" onclick="navigate('home');return false;">Home</a></li><li><a href="#shop" onclick="navigate('shop');return false;">Shop</a></li><li><a href="#about" onclick="navigate('about');return false;">About Us</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact</a></li><li><a href="#myorders" onclick="navigate('myorders');return false;">My Orders</a></li></ul></div>
+      <div class="footer-col"><h3>Categories</h3><ul class="footer-links"><li><a href="#shop" onclick="filterByCategory('Murukku');return false;">Murukku</a></li><li><a href="#shop" onclick="filterByCategory('Mixture');return false;">Mixture</a></li><li><a href="#shop" onclick="filterByCategory('Sweets');return false;">Indian Sweets</a></li><li><a href="#shop" onclick="filterByCategory('Cakes');return false;">Cakes</a></li><li><a href="#shop" onclick="filterByCategory('Cookies');return false;">Cookies</a></li></ul></div>
+      <div class="footer-col"><h3>Support</h3><ul class="footer-links"><li><a href="https://wa.me/919080729355" target="_blank" rel="noopener">WhatsApp Support</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact Us</a></li><li><a href="#privacy" onclick="navigate('privacy');return false;">Privacy Policy</a></li><li><a href="#shipping" onclick="navigate('shipping');return false;">Shipping Policy</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Terms & Conditions</a></li></ul></div>
+    </div>
+
+    <hr class="footer-divider"/>
+    <div id="pwaBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,252,247,0.08);border:1px solid rgba(201,150,43,0.35);border-radius:12px;padding:12px 16px;margin-bottom:1.5rem">
+      <div style="font-size:0.84rem;color:var(--color-background)">
+        <strong style="color:var(--color-accent)">Swamy Bakery App & Alerts</strong>
+        <div id="pwaStatusText" style="font-size:0.78rem;color:var(--color-surface);opacity:0.9;margin-top:2px">Get live order tracking alerts &amp; optional festive offers.</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button id="pwaInstallBtn" type="button" onclick="promptPwaInstall()" style="display:none;background:var(--color-accent);color:var(--color-primary);font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Install App</button>
+        <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--color-surface);cursor:pointer">
+          <input type="checkbox" id="promoOptInChk" style="accent-color:var(--color-accent)"/> Promo Offers
+        </label>
+        <button id="pushOptInBtn" type="button" onclick="enablePushNotifications()" style="background:#C43E0C;color:#FFFFFF;font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Enable Notifications</button>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <p>© 2025 Swamy Bakery. All rights reserved. Made with <i class="ph ph-heart"></i> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
+      <div class="footer-trust">
+        <span class="trust-badge"><i class="ph ph-lock-key"></i> Secure Payments</span>
+        <span class="trust-badge"><i class="ph ph-truck"></i> Fast Delivery</span>
+        <span class="trust-badge"><i class="ph ph-check-circle"></i> FSSAI Certified</span>
+      </div>
+    </div>
+  </div>
+</footer>
 
 
 <!-- LOGIN MODAL -->
@@ -847,11 +926,6 @@
 
 <div class="toast" id="toast"></div>
 
-<!-- WhatsApp Floating Widget -->
-<a href="https://wa.me/919080729355?text=Hi%20Swamy%20Bakery,%20I%20need%20some%20help%20with%20an%20order" target="_blank" class="whatsapp-widget" aria-label="Chat with us on WhatsApp">
-  <svg viewBox="0 0 24 24" fill="currentColor" width="30" height="30"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.029 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg>
-</a>
-
-<script defer src="/app.js?v=2"></script>
+<script defer src="/app.js?v=4"></script>
 </body>
 </html>

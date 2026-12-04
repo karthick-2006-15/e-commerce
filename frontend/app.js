@@ -98,6 +98,9 @@ function navigate(page, opts = {}) {
   document.querySelectorAll('.nav-links a').forEach(a => a.classList.remove('active'));
   const navEl = document.getElementById('nav-' + page);
   if (navEl) navEl.classList.add('active');
+  document.querySelectorAll('.mbn-item').forEach(b => b.classList.remove('active'));
+  const mbnEl = document.getElementById('mbn-' + page);
+  if (mbnEl) mbnEl.classList.add('active');
   window.scrollTo(0, 0);
   if (page === 'shop')     renderShop();
   if (page === 'cart')     renderCart();
@@ -105,7 +108,24 @@ function navigate(page, opts = {}) {
   if (page === 'wishlist') renderWishlist();
   if (page === 'about')    renderAbout();
   if (page === 'myorders') renderMyOrders();
+  if (page === 'account')  renderAccount();
   updateCartBadge();
+}
+
+function navigateToCategories() {
+  navigate('home');
+  setTimeout(() => {
+    document.getElementById('homeCategories')?.scrollIntoView({ behavior: 'smooth' });
+  }, 80);
+}
+
+let _pendingSearchQuery = null;
+
+function handleHomeSearch(e) {
+  if (e) e.preventDefault();
+  const q = document.getElementById('homeSearchInput')?.value.trim() || '';
+  _pendingSearchQuery = q;
+  navigate('shop');
 }
 
 // ── Swipe-back / hardware back-button handler ───────────────
@@ -191,6 +211,15 @@ async function initHome() {
       allProducts = data.products;
       CATEGORIES = CATEGORIES.map(c => ({ ...c, count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length }));
       renderProductGrid('featuredProducts', data.products.slice(0, 8));
+
+      const offers = data.products.filter(p => p.oldPrice && p.oldPrice > p.price);
+      renderProductGrid('specialOffersProducts', (offers.length ? offers : data.products).slice(0, 4));
+
+      const popular = [...data.products].sort((a, b) => (b.reviews || 0) - (a.reviews || 0) || (b.rating || 0) - (a.rating || 0));
+      renderProductGrid('popularSnacksProducts', popular.slice(0, 4));
+
+      const newest = [...data.products].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+      renderProductGrid('newArrivalsProducts', newest.slice(0, 4));
     }
   } catch (err) {
     console.error('Backend fetch failed/timeout', err);
@@ -344,6 +373,14 @@ async function renderShop() {
         const target = _pendingCategoryFilter.toLowerCase();
         shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
         _pendingCategoryFilter = null;
+      } else if (_pendingSearchQuery !== null) {
+        const q = _pendingSearchQuery.toLowerCase();
+        const shopSearch = document.querySelector('#page-shop input[type="search"], #page-shop input[placeholder*="Search"]');
+        if (shopSearch) shopSearch.value = _pendingSearchQuery;
+        shopProductsFiltered = q
+          ? allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
+          : [...data.products];
+        _pendingSearchQuery = null;
       } else {
         shopProductsFiltered = [...data.products];
       }
@@ -500,11 +537,38 @@ async function openProduct(pid, opts = {}) {
   // Qty
   document.getElementById('pdpQtyDisplay').textContent = '1';
 
-  // Actions
-  document.getElementById('pdpAddBtn').onclick = () => {
+  // Stock badge from MongoDB product.stock
+  const stockBadge = document.getElementById('pdpStockBadge');
+  const outOfStock = p.stock !== undefined && p.stock <= 0;
+  if (stockBadge) {
+    stockBadge.className = 'pdp-stock-badge' + (outOfStock ? ' out' : (p.stock !== undefined && p.stock <= 10 ? ' low' : ''));
+    stockBadge.textContent = outOfStock ? 'Out of Stock' : (p.stock !== undefined && p.stock <= 10 ? `Only ${p.stock} left` : 'In Stock');
+  }
+
+  // Ingredients & Allergen Info from MongoDB
+  const ingTab = document.getElementById('pdpTabIngredients');
+  if (ingTab) {
+    const ingText = p.ingredients ? safeSanitize(p.ingredients) : 'Prepared fresh with traditional ingredients (contact store for specific batch details).';
+    ingTab.innerHTML = `
+      <p><strong>Ingredients:</strong> ${ingText}</p>
+      <p><strong>Allergen Info:</strong> Prepared in a kitchen that handles nuts, dairy (ghee/milk), and wheat/gram flour.</p>
+      <p><strong>Storage:</strong> Store in a cool, dry, airtight container.</p>`;
+  }
+
+  // Actions (main + sticky mobile bar)
+  const addAction = () => {
+    if (outOfStock) { showToast('Sorry, this item is currently out of stock'); return; }
     addToCart(getProductId(p), currentQty, currentDetailWeight);
     navigate('cart');
   };
+  const pdpAddBtn = document.getElementById('pdpAddBtn');
+  const pdpStickyAddBtn = document.getElementById('pdpStickyAddBtn');
+  [pdpAddBtn, pdpStickyAddBtn].forEach(b => {
+    if (!b) return;
+    b.disabled = outOfStock;
+    b.textContent = outOfStock ? 'Out of Stock' : 'Add to Cart';
+    b.onclick = addAction;
+  });
   
   const wishBtn = document.getElementById('pdpWishBtn');
   wishBtn.innerHTML = wishlist.includes(String(pid)) ? '<i class="ph-fill ph-heart" style="color:var(--orange)"></i>' : '<i class="ph ph-heart"></i>';
@@ -538,6 +602,7 @@ function updatePdpQty(delta) {
   currentQty = Math.max(1, Math.min(10, currentQty + delta));
   const el = document.getElementById('pdpQtyDisplay');
   if (el) el.textContent = currentQty;
+  renderPdpPricing();
 }
 
 function selectPdpWeight(grams, btn) {
@@ -552,6 +617,8 @@ function renderPdpPricing() {
   const pricePerKg = getProductPricePerKg(currentProduct);
   const newPrice = getPriceByWeight(pricePerKg, currentDetailWeight);
   document.getElementById('pdpPrice').textContent = `₹${newPrice}`;
+  const stickyPriceEl = document.getElementById('pdpStickyPrice');
+  if (stickyPriceEl) stickyPriceEl.textContent = `₹${newPrice * currentQty}`;
   
   if (currentProduct.oldPrice) {
     const oldPrice = getPriceByWeight(currentProduct.oldPrice, currentDetailWeight);
@@ -723,6 +790,13 @@ function renderCart() {
       <div class="summary-row total"><span>Total</span><span>₹${total}</span></div>
       <button class="btn-primary" style="width:100%;justify-content:center;margin-bottom:0.8rem;margin-top:0.5rem" onclick="navigate('checkout')">Proceed to Checkout →</button>
       <button class="btn-outline" style="width:100%;justify-content:center" onclick="navigate('shop')">Continue Shopping</button>
+    </div>
+    <div class="cart-sticky-checkout">
+      <div>
+        <div style="font-size:0.72rem;color:var(--text2)">Total Payable</div>
+        <div style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">₹${total}</div>
+      </div>
+      <button class="btn-primary" style="flex:1;padding:12px 18px" onclick="navigate('checkout')">Checkout →</button>
     </div>`;
 }
 
@@ -779,38 +853,86 @@ async function loadActiveCouponBanner() {
 // ============================================================
 // CHECKOUT
 // ============================================================
+function getSavedAddresses() {
+  try { return JSON.parse(localStorage.getItem('swamy_saved_addresses') || '[]'); }
+  catch { return []; }
+}
+
+function saveAddressToLocal(addr) {
+  try {
+    const list = getSavedAddresses();
+    const exists = list.some(a => a.line1 === addr.line1 && a.pincode === addr.pincode);
+    if (!exists) {
+      list.unshift(addr);
+      localStorage.setItem('swamy_saved_addresses', JSON.stringify(list.slice(0, 5)));
+    }
+  } catch {}
+}
+
+function applySavedAddress(idx) {
+  const addr = getSavedAddresses()[idx];
+  if (!addr) return;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+  setVal('ch-fname', addr.firstName);
+  setVal('ch-lname', addr.lastName);
+  setVal('ch-phone', addr.phone);
+  setVal('ch-email', addr.email);
+  setVal('ch-addr1', addr.line1);
+  setVal('ch-addr2', addr.line2);
+  setVal('ch-city', addr.city);
+  setVal('ch-pin', addr.pincode);
+  setVal('ch-state', addr.state);
+  showToast('Saved address filled!');
+}
+
 function renderCheckout() {
   if (cart.length === 0) { navigate('shop'); return; }
   const { subtotal, delivery, discount, total } = getCartTotals();
+  const savedAddrs = getSavedAddresses();
   document.getElementById('checkoutLayout').innerHTML = `
     <div>
       <div class="form-card">
         <h3>Delivery Address</h3>
+        ${savedAddrs.length ? `
+          <div style="margin-bottom:1rem">
+            <label style="font-size:0.78rem;font-weight:700;color:var(--text2);display:block;margin-bottom:6px">Saved Addresses</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${savedAddrs.map((a, i) => `<button type="button" class="btn-outline btn-sm" onclick="applySavedAddress(${i})">${safeSanitize(a.firstName)} · ${safeSanitize(a.pincode)}</button>`).join('')}
+            </div>
+          </div>` : ''}
         <div class="form-row">
-          <div class="form-group"><label>First Name *</label><input type="text" id="ch-fname" placeholder="Ramu" value="${authUser?.name?.split(' ')[0]||''}"/></div>
-          <div class="form-group"><label>Last Name</label><input type="text" id="ch-lname" placeholder="Swamy" value="${authUser?.name?.split(' ').slice(1).join(' ')||''}"/></div>
+          <div class="form-group"><label>First Name *</label><input type="text" id="ch-fname" placeholder="Ramu" value="${safeSanitize(authUser?.name?.split(' ')[0]||'')}"/></div>
+          <div class="form-group"><label>Last Name</label><input type="text" id="ch-lname" placeholder="Swamy" value="${safeSanitize(authUser?.name?.split(' ').slice(1).join(' ')||'')}"/></div>
         </div>
-        <div class="form-group"><label>Phone *</label><input type="tel" id="ch-phone" placeholder="9876543210" maxlength="10" value="${authUser?.phone||''}"/></div>
-        <div class="form-group"><label>Email *</label><input type="email" id="ch-email" placeholder="you@email.com" value="${authUser?.email||''}"/></div>
+        <div class="form-group"><label>Phone *</label><input type="tel" id="ch-phone" placeholder="9876543210" maxlength="10" value="${safeSanitize(authUser?.phone||'')}"/></div>
+        <div class="form-group"><label>Email *</label><input type="email" id="ch-email" placeholder="you@email.com" value="${safeSanitize(authUser?.email||'')}"/></div>
         <div class="form-group"><label>Address Line 1 *</label><input type="text" id="ch-addr1" placeholder="House/Flat no., Street name"/></div>
         <div class="form-group"><label>Address Line 2</label><input type="text" id="ch-addr2" placeholder="Area, Landmark (optional)"/></div>
         <div class="form-row">
           <div class="form-group"><label>City</label><input type="text" id="ch-city" value="Chennai"/></div>
-          <div class="form-group"><label>Pincode *</label><input type="text" id="ch-pin" placeholder="600001" maxlength="6"/></div>
+          <div class="form-group"><label>Pincode *</label><input type="text" id="ch-pin" placeholder="600001" maxlength="6" inputmode="numeric"/></div>
         </div>
         <div class="form-group"><label>State</label>
           <select id="ch-state"><option>Tamil Nadu</option><option>Karnataka</option><option>Andhra Pradesh</option><option>Kerala</option></select>
         </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.85rem;color:var(--text2);cursor:pointer">
+          <input type="checkbox" id="ch-save-addr" checked style="accent-color:var(--color-cta)"/> Save address for faster checkout
+        </label>
       </div>
 
       <div class="form-card">
         <h3>Payment Method</h3>
         <div class="payment-options">
-          <div class="payment-option selected">
-            <input type="radio" name="pay" checked/>
+          <label class="payment-option selected" onclick="selectPayMethod('online', this)">
+            <input type="radio" name="pay" value="online" checked/>
             <div class="payment-icon"><i class="ph ph-credit-card"></i></div>
             <div><div class="payment-label">UPI / Online Payment</div><div class="payment-sub">GPay, PhonePe, Card — via Razorpay</div></div>
-          </div>
+          </label>
+          <label class="payment-option" onclick="selectPayMethod('cod', this)">
+            <input type="radio" name="pay" value="cod"/>
+            <div class="payment-icon"><i class="ph ph-money"></i></div>
+            <div><div class="payment-label">Cash on Delivery (COD)</div><div class="payment-sub">Pay when your snacks arrive</div></div>
+          </label>
         </div>
       </div>
     </div>
@@ -858,6 +980,13 @@ function selectSlot(el, slot) {
   selectedSlot = slot;
 }
 
+let _selectedPayMethod = 'online';
+function selectPayMethod(method, el) {
+  _selectedPayMethod = method;
+  document.querySelectorAll('.payment-option').forEach(o => o.classList.remove('selected'));
+  if (el) el.classList.add('selected');
+}
+
 async function placeOrder() {
   const addr = {
     firstName: document.getElementById('ch-fname')?.value.trim(),
@@ -871,11 +1000,16 @@ async function placeOrder() {
     state:     document.getElementById('ch-state')?.value,
   };
   if (!addr.firstName)                          { showToast('Please enter your first name'); return; }
-  if (!addr.phone || addr.phone.length < 10)    { showToast('Please enter a valid 10-digit phone'); return; }
+  if (!addr.phone || !/^\d{10}$/.test(addr.phone)) { showToast('Please enter a valid 10-digit phone'); return; }
   if (!addr.email || !addr.email.includes('@')) { showToast('Please enter a valid email'); return; }
   if (!addr.line1)                              { showToast('Please enter your delivery address'); return; }
-  if (!addr.pincode || addr.pincode.length < 6) { showToast('Please enter a valid 6-digit pincode'); return; }
+  if (!addr.pincode || !/^\d{6}$/.test(addr.pincode)) { showToast('Please enter a valid 6-digit pincode'); return; }
+  if (document.getElementById('ch-save-addr')?.checked) saveAddressToLocal(addr);
   const { total } = getCartTotals();
+  if (_selectedPayMethod === 'cod') {
+    await submitOrder(addr, 'cod');
+    return;
+  }
   openRazorpay(total, addr);
 }
 
@@ -1062,20 +1196,20 @@ function renderOrderListHTML(listEl, orders) {
     const statusLabel = {pending:'Pending',confirmed:'Confirmed',preparing:'Preparing',packed:'Packed',out_for_delivery:'Out for Delivery',shipped:'Out for Delivery',delivered:'Delivered',cancelled:'Cancelled'}[status] || status;
     const dateStr = o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}) : 'Recent';
     return `
-      <div class="order-row" onclick="openOrderDetail('${orderId}')">
+      <div class="order-row" onclick="openOrderDetail('${safeSanitize(orderId)}')">
         <div class="order-row-thumb">
           ${thumb ? `<img src="${thumb}" alt="Order" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.5rem"><i class="ph ph-popcorn"></i></div>'}
         </div>
         <div class="order-row-info">
-          <div class="order-row-id">Order #${orderId}</div>
-          <div class="order-row-items">${itemNames}</div>
-          <div class="order-row-date"><i class="ph ph-calendar"></i> ${dateStr} · ${(o.items||[]).length} item${(o.items||[]).length!==1?'s':''}</div>
+          <div class="order-row-id">Order #${safeSanitize(orderId)}</div>
+          <div class="order-row-items">${safeSanitize(itemNames)}</div>
+          <div class="order-row-date"><i class="ph ph-calendar"></i> ${dateStr} · ${(o.items||[]).length} item${(o.items||[]).length!==1?'s':''}${o.awbCode ? ` · AWB ${safeSanitize(o.awbCode)}` : ''}</div>
         </div>
         <div class="order-row-right">
           <div class="order-row-total">₹${o.total||0}</div>
-          <span class="order-status-pill ${statusClass}">${statusLabel}</span>
+          <span class="order-status-pill ${statusClass}">${safeSanitize(statusLabel)}</span>
+          <div style="font-size:0.72rem;color:#C43E0C;font-weight:700;margin-top:4px">Track Order →</div>
         </div>
-        <div class="order-row-arrow">›</div>
       </div>`;
   }).join('');
 }
@@ -1218,6 +1352,65 @@ function renderOrderSuccess(order) {
       <button class="btn-primary" onclick="navigate('myorders')"><i class="ph ph-package"></i> View My Orders</button>
       <button class="btn-outline" onclick="navigate('shop')">Continue Shopping</button>
     </div>`;
+}
+
+// ============================================================
+// ACCOUNT PAGE
+// ============================================================
+function renderAccount() {
+  const el = document.getElementById('accountContent');
+  if (!el) return;
+  const savedAddrs = getSavedAddresses();
+  el.innerHTML = `
+    <div class="account-card">
+      ${authUser ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">${safeSanitize(authUser.name)}</div>
+            <div style="font-size:0.85rem;color:var(--text2)">${safeSanitize(authUser.email)}${authUser.phone ? ' · ' + safeSanitize(authUser.phone) : ''}</div>
+          </div>
+          <button class="btn-outline btn-sm" onclick="handleLoginClick()">Logout</button>
+        </div>` : `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:1.05rem;font-weight:700;color:var(--color-primary)">Welcome to Swamy Bakery</div>
+            <div style="font-size:0.85rem;color:var(--text2)">Sign in to sync your orders across devices</div>
+          </div>
+          <button class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>
+        </div>`}
+    </div>
+
+    <div class="account-card">
+      <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.8rem">Saved Addresses (${savedAddrs.length})</h3>
+      ${savedAddrs.length ? savedAddrs.map((a, i) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0.65rem 0;border-bottom:1px solid var(--color-border);font-size:0.85rem">
+          <div><strong>${safeSanitize(a.firstName)} ${safeSanitize(a.lastName || '')}</strong><div style="color:var(--text2)">${safeSanitize(a.line1)}, ${safeSanitize(a.city)} – ${safeSanitize(a.pincode)}</div></div>
+          <button type="button" class="remove-btn" onclick="removeSavedAddress(${i})">Remove</button>
+        </div>`).join('') : '<p style="font-size:0.85rem;color:var(--text2)">No saved addresses yet. Save one during checkout.</p>'}
+    </div>
+
+    <div class="account-card">
+      <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.8rem">Notification Preferences &amp; App</h3>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn-primary btn-sm" onclick="enablePushNotifications()">Enable Order &amp; Offer Alerts</button>
+        <button type="button" class="btn-outline btn-sm" onclick="promptPwaInstall()">Install App</button>
+      </div>
+    </div>
+
+    <div class="account-menu">
+      <button class="account-menu-item" onclick="navigate('myorders')"><span><i class="ph ph-package"></i> My Orders &amp; Tracking</span><span>›</span></button>
+      <a class="account-menu-item" href="https://wa.me/919080729355" target="_blank" rel="noopener"><span><i class="ph ph-whatsapp-logo"></i> WhatsApp Support (+91 9080729355)</span><span>›</span></a>
+      <button class="account-menu-item" onclick="navigate('contact')"><span><i class="ph ph-phone"></i> Contact Support</span><span>›</span></button>
+      <button class="account-menu-item" onclick="navigate('privacy')"><span><i class="ph ph-shield-check"></i> Privacy Policy</span><span>›</span></button>
+      <button class="account-menu-item" onclick="navigate('terms')"><span><i class="ph ph-file-text"></i> Terms &amp; Conditions</span><span>›</span></button>
+    </div>`;
+}
+
+function removeSavedAddress(idx) {
+  const list = getSavedAddresses();
+  list.splice(idx, 1);
+  localStorage.setItem('swamy_saved_addresses', JSON.stringify(list));
+  renderAccount();
 }
 
 // ============================================================
@@ -1484,7 +1677,7 @@ updateCartBadge();
 updateLoginUI();
 
 const initialHash = window.location.hash.replace('#', '');
-if (initialHash && ['shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders'].includes(initialHash)) {
+if (initialHash && ['shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders', 'account', 'contact', 'privacy', 'shipping', 'terms'].includes(initialHash)) {
   navigate(initialHash);
 }
 
