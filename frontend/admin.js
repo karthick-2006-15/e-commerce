@@ -17,6 +17,10 @@ let editingProductId = null;
 let currentOrderId   = null;
 let productFilter    = 'All';
 
+function escHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
+}
+
 // ============================================================
 // AUTH HEADER HELPER — always use this for protected requests
 // ============================================================
@@ -125,7 +129,7 @@ function showPanel(name, el) {
   if (el) el.classList.add('active');
   document.getElementById('pageTitle').textContent = {
     dashboard:'Dashboard', products:'Products', orders:'Orders',
-    customers:'Customers', categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', settings:'Settings'
+    customers:'Customers', categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', security:'Security Monitor', settings:'Settings'
   }[name] || name;
   if (name === 'products')   loadProducts();
   if (name === 'orders')     loadOrders();
@@ -133,6 +137,7 @@ function showPanel(name, el) {
   if (name === 'categories') loadCategories();
   if (name === 'coupons')    loadCoupons();
   if (name === 'campaigns')  loadCampaignStats();
+  if (name === 'security')   loadSecurityEvents();
 }
 
 function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
@@ -912,6 +917,34 @@ async function sendPushCampaign() {
     toast('Network error: ' + e.message, 'red');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Send Campaign to Opted-In Customers'; }
+  }
+}
+
+// ============================================================
+// SECURITY MONITOR
+// ============================================================
+async function loadSecurityEvents() {
+  try {
+    const res = await fetch(`${API_BASE}/security/events?limit=50`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) { logout(); return; }
+    const data = await res.json();
+    if (!data.success) return;
+    document.getElementById('sec-critical').textContent = data.summary24h?.critical ?? 0;
+    document.getElementById('sec-warning').textContent  = data.summary24h?.warning ?? 0;
+    const rows = data.events || [];
+    document.getElementById('securityTable').innerHTML = rows.length
+      ? rows.map(ev => `
+        <tr>
+          <td>${formatDate(ev.createdAt)}</td>
+          <td><span class="badge ${ev.severity === 'critical' ? 'badge-red' : ev.severity === 'warning' ? 'badge-orange' : 'badge-gray'}">${escHtml(ev.severity)}</span></td>
+          <td class="td-name">${escHtml(ev.type)}</td>
+          <td>${escHtml(ev.ip || '—')}</td>
+          <td>${escHtml(ev.path || '—')}</td>
+          <td>${escHtml(ev.detail || '—')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--text2)">No security events recorded.</td></tr>';
+  } catch {
+    toast('Could not load security events', 'red');
   }
 }
 

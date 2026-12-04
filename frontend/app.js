@@ -2,7 +2,7 @@
 // API CONFIG
 // ============================================================
 const API_BASE = window.location.origin + '/api';
-let RAZORPAY_KEY = 'rzp_test_SgoJAptrv9wz1j'; // fallback
+let RAZORPAY_KEY = '';
 apiFetch('/config').then(data => { if(data.success && data.razorpayKeyId) RAZORPAY_KEY = data.razorpayKeyId.trim(); }).catch(()=>{});
 
 const FALLBACK_CATEGORIES = [
@@ -645,7 +645,17 @@ function updateCartQty(keyOrId, delta) {
 
 function saveCart() {
   localStorage.setItem('swamy_cart', JSON.stringify(cart));
+  localStorage.removeItem('swamy_checkout_idem');
   updateCartBadge();
+}
+
+function getCheckoutIdempotencyKey() {
+  let key = localStorage.getItem('swamy_checkout_idem');
+  if (!key) {
+    key = 'chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem('swamy_checkout_idem', key);
+  }
+  return key;
 }
 
 function updateCartBadge() {
@@ -879,7 +889,8 @@ async function openRazorpay(amount, addr) {
       items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
       address: addr,
       deliverySlot: selectedSlot,
-      couponCode: appliedCoupon ? appliedCoupon.code : null
+      couponCode: appliedCoupon ? appliedCoupon.code : null,
+      idempotencyKey: getCheckoutIdempotencyKey()
     };
 
     const res = await apiFetch('/payments/create-order', {
@@ -937,7 +948,13 @@ async function openRazorpay(amount, addr) {
         } 
       },
     };
-    new Razorpay(options).open();
+    const rzp = new Razorpay(options);
+    rzp.on('payment.failed', (resp) => {
+      const reason = resp?.error?.description || resp?.error?.reason || 'Payment failed. Please try again.';
+      showToast('Payment Failed: ' + reason);
+      if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
+    });
+    rzp.open();
   } catch (err) {
     showToast('Payment Error: ' + err.message);
     if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + amount; }

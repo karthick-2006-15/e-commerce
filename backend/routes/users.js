@@ -7,6 +7,7 @@ const User       = require('../models/User');
 const Order      = require('../models/Order');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
+const { logSecurityEvent } = require('../services/securityLogger');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -65,11 +66,13 @@ userRouter.post('/login', async (req, res) => {
 
     const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) {
+      logSecurityEvent({ type: 'failed_login', severity: 'warning', req, detail: 'Unknown email login attempt' });
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
     const isMatch = await bcrypt.compare(String(password), user.password);
     if (!isMatch) {
+      logSecurityEvent({ type: 'failed_login', severity: 'warning', req, userId: user._id, detail: 'Invalid password' });
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 

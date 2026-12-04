@@ -2,11 +2,11 @@ const express   = require('express');
 const cors      = require('cors');
 const dotenv    = require('dotenv');
 const mongoose  = require('mongoose');
-const rateLimit = require('express-rate-limit');
 const morgan    = require('morgan');
 const path      = require('path');
 const helmet    = require('helmet');
 const mongoSanitize = require('express-mongo-sanitize');
+const { globalApiLimiter, authLimiter, checkoutLimiter } = require('./middleware/rateLimiters');
 
 dotenv.config();
 
@@ -17,7 +17,8 @@ app.set('trust proxy', 1);
 // ─── Middleware ───────────────────────────────────────────────
 app.use(helmet({ 
   contentSecurityPolicy: false,
-  crossOriginOpenerPolicy: false 
+  crossOriginOpenerPolicy: false,
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
 })); // allow popups for Razorpay and Unsplash images
 
 const allowedOrigins = [
@@ -40,8 +41,12 @@ app.use(express.json({
 app.use(mongoSanitize());
 app.use(morgan('dev'));
 
-// ─── Rate Limiter (before API routes) ─────────────────────────
-app.use('/api/', rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
+// ─── Rate Limiters (before API routes) ────────────────────────
+app.use('/api/', globalApiLimiter);
+app.use('/api/users/login', authLimiter);
+app.use('/api/users/register', authLimiter);
+app.use('/api/payments/create-order', checkoutLimiter);
+app.use('/api/orders', (req, res, next) => req.method === 'POST' ? checkoutLimiter(req, res, next) : next());
 
 // ─── Routes (registered ONCE) ────────────────────────────────
 const User = require('./models/User');
@@ -76,6 +81,7 @@ app.use('/api/users',      require('./routes/users'));
 app.use('/api/shiprocket', require('./routes/shiprocket'));
 app.use('/api/payments',   require('./routes/payments'));
 app.use('/api/push',       require('./routes/push'));
+app.use('/api/security',   require('./routes/security'));
 
 // ─── DB Connection ────────────────────────────────────────────
 // Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1
@@ -101,7 +107,13 @@ app.get('/api/health', (req, res) => {
 });
 
 app.get('/api/config', (req, res) => {
-  res.json({ success: true, razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim() });
+  try {
+    const { getRazorpayConfig } = require('./services/razorpay');
+    const { keyId, mode } = getRazorpayConfig();
+    res.json({ success: true, razorpayKeyId: keyId, razorpayMode: mode });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
 });
 
 // ─── Serve Frontend ───────────────────────────────────────────
@@ -123,8 +135,20 @@ app.use((req, res) => {
 
 // ─── Global Error Handler ─────────────────────────────────────
 app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(500).json({ success: false, message: err.message || 'Internal server error' });
+  console.error(err.message);
+  const status = err.statusCode || 500;
+  const message = process.env.NODE_ENV === 'production' && status >= 500
+    ? 'Internal server error'
+    : (err.message || 'Internal server error');
+  res.status(status).json({ success: false, message });
+});
+
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled Promise Rejection:', err?.message || err);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught Exception:', err?.message || err);
 });
 
 // ─── Start ────────────────────────────────────────────────────

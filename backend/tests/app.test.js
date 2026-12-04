@@ -10,6 +10,7 @@ process.env.RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'te
 
 const { parseWeightGrams, getPriceByWeight } = require('../utils/pricing');
 const { buildShiprocketPayload, mapShiprocketStatusToOrderStatus, parseItemWeightKg } = require('../services/shiprocket');
+const { getRazorpayConfig, verifyPaymentSignature, verifyWebhookSignature } = require('../services/razorpay');
 const app = require('../server');
 
 let server;
@@ -252,6 +253,43 @@ describe('API Security, Validation & Static Asset Tests', () => {
     const adminBadCamp = await request('POST', '/api/push/campaign', { title: '', body: '' }, { Authorization: `Bearer ${adminToken}` });
     assert.ok([400, 503].includes(adminBadCamp.status));
   });
+
+  it('blocks XSS/malicious image URLs, enforces Security Monitor RBAC, and blocks NoSQL injection payloads', async () => {
+    const xssImg = await request(
+      'POST',
+      '/api/products',
+      { name: 'Test', price: 100, image: 'javascript:alert(1)' },
+      { Authorization: `Bearer ${adminToken}` }
+    );
+    assert.equal(xssImg.status, 400);
+
+    const htmlDataImg = await request(
+      'POST',
+      '/api/products',
+      { name: 'Test', price: 100, image: 'data:text/html;base64,PHNjcmlwdD4=' },
+      { Authorization: `Bearer ${adminToken}` }
+    );
+    assert.equal(htmlDataImg.status, 400);
+
+    const noAuthSec = await request('GET', '/api/security/events');
+    assert.equal(noAuthSec.status, 401);
+
+    const userSec = await request('GET', '/api/security/events', null, { Authorization: `Bearer ${userToken}` });
+    assert.equal(userSec.status, 403);
+
+    const nosqlLogin = await request('POST', '/api/users/login', {
+      email: { $gt: '' },
+      password: { $ne: '' },
+    });
+    assert.ok([400, 401, 500].includes(nosqlLogin.status));
+    assert.notEqual(nosqlLogin.status, 200);
+  });
+
+  it('prevents IDOR on GET /api/orders/:orderId without auth or matching phone/email', async () => {
+    const res = await request('GET', '/api/orders/SWM-2024-00145');
+    assert.ok([403, 404, 500].includes(res.status));
+    assert.notEqual(res.status, 200);
+  });
 });
 
 describe('Shiprocket Payload & Status Mapping Tests', () => {
@@ -284,5 +322,39 @@ describe('Shiprocket Payload & Status Mapping Tests', () => {
     assert.equal(mapShiprocketStatusToOrderStatus('In Transit'), 'out_for_delivery');
     assert.equal(mapShiprocketStatusToOrderStatus('Pickup Scheduled'), 'packed');
     assert.equal(mapShiprocketStatusToOrderStatus('RTO Initiated'), 'cancelled');
+  });
+});
+
+describe('Razorpay Test/Live Config & Signature Tests', () => {
+  it('defaults to test mode and rejects non-live Key ID when RAZORPAY_MODE=live', () => {
+    const prevMode = process.env.RAZORPAY_MODE;
+    const prevLive = process.env.RAZORPAY_LIVE_KEY_ID;
+    process.env.RAZORPAY_MODE = 'test';
+    assert.equal(getRazorpayConfig().mode, 'test');
+
+    process.env.RAZORPAY_MODE = 'live';
+    process.env.RAZORPAY_LIVE_KEY_ID = 'rzp_test_wrong';
+    assert.throws(() => getRazorpayConfig(), /not a live key/);
+
+    process.env.RAZORPAY_LIVE_KEY_ID = 'rzp_live_valid123';
+    assert.equal(getRazorpayConfig().mode, 'live');
+    assert.equal(getRazorpayConfig().keyId, 'rzp_live_valid123');
+
+    if (prevMode === undefined) delete process.env.RAZORPAY_MODE;
+    else process.env.RAZORPAY_MODE = prevMode;
+    if (prevLive === undefined) delete process.env.RAZORPAY_LIVE_KEY_ID;
+    else process.env.RAZORPAY_LIVE_KEY_ID = prevLive;
+  });
+
+  it('verifies payment and webhook HMAC-SHA256 signatures strictly', () => {
+    const { keySecret, webhookSecret } = getRazorpayConfig();
+    const sig = crypto.createHmac('sha256', keySecret).update('order_123|pay_456').digest('hex');
+    assert.equal(verifyPaymentSignature({ razorpay_order_id: 'order_123', razorpay_payment_id: 'pay_456', razorpay_signature: sig }), true);
+    assert.equal(verifyPaymentSignature({ razorpay_order_id: 'order_123', razorpay_payment_id: 'pay_456', razorpay_signature: 'tampered' }), false);
+
+    const body = Buffer.from(JSON.stringify({ event: 'payment.captured' }));
+    const whSig = crypto.createHmac('sha256', webhookSecret).update(body).digest('hex');
+    assert.equal(verifyWebhookSignature(body, whSig), true);
+    assert.equal(verifyWebhookSignature(body, 'bad'), false);
   });
 });

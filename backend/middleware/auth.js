@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { logSecurityEvent } = require('../services/securityLogger');
 
 const auth = (req, res, next) => {
   try {
@@ -19,6 +20,7 @@ const isAdmin = (req, res, next) => {
   if (req.user && req.user.role === 'admin') {
     next();
   } else {
+    logSecurityEvent({ type: 'unauthorized_admin_attempt', severity: 'critical', req, detail: 'Non-admin attempted admin access' });
     res.status(403).json({ success: false, message: 'Access denied. Admin only.' });
   }
 };

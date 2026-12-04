@@ -1,8 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const Razorpay = require('razorpay');
 const { optionalAuth } = require('../middleware/auth');
-const crypto = require('crypto');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const Coupon = require('../models/Coupon');
@@ -10,13 +8,12 @@ const Counter = require('../models/Counter');
 const { calculateOrderTotals } = require('../utils/pricing');
 const { syncOrderToShiprocket } = require('../services/shiprocket');
 const { sendOrderStatusPush } = require('../services/push');
-
-function safeTimingEqual(a, b) {
-  const bufA = Buffer.from(String(a || ''), 'utf8');
-  const bufB = Buffer.from(String(b || ''), 'utf8');
-  if (bufA.length !== bufB.length || bufA.length === 0) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
+const {
+  getRazorpayConfig,
+  getRazorpayClient,
+  verifyWebhookSignature,
+} = require('../services/razorpay');
+const { logSecurityEvent } = require('../services/securityLogger');
 
 function validateAddress(address) {
   if (!address || typeof address !== 'object') return 'Delivery address is required';
@@ -44,10 +41,31 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } =
       await calculateOrderTotals(orderData.items, orderData.couponCode);
 
-    const instance = new Razorpay({
-      key_id: process.env.RAZORPAY_KEY_ID,
-      key_secret: process.env.RAZORPAY_KEY_SECRET,
-    });
+    const { keyId, mode } = getRazorpayConfig();
+    const idempotencyKey = (orderData.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim() || null;
+
+    if (idempotencyKey) {
+      const existing = await Order.findOne({ idempotencyKey });
+      if (existing) {
+        if (existing.status !== 'pending') {
+          logSecurityEvent({ type: 'duplicate_payment_attempt', severity: 'warning', req, detail: `Duplicate checkout for confirmed order ${existing.orderId}` });
+          return res.status(409).json({ success: false, message: 'Order already placed for this checkout session', mongoOrderId: existing.orderId });
+        }
+        if (existing.total === total && existing.payment?.razorpay_order_id) {
+          return res.json({
+            success: true,
+            idempotentReplay: true,
+            razorpayOrderId: existing.payment.razorpay_order_id,
+            mongoOrderId: existing.orderId,
+            amount: existing.total,
+            razorpayKeyId: keyId,
+            razorpayMode: mode,
+          });
+        }
+      }
+    }
+
+    const instance = getRazorpayClient();
 
     const options = {
       amount: Math.round(total * 100),
@@ -59,39 +77,60 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     const counter = await Counter.findOneAndUpdate(
       { _id: 'orderId' },
       { $inc: { seq: 1 } },
-      { new: true, upsert: true }
+      { returnDocument: 'after', upsert: true }
     );
     const orderId = `SWM-2024-${String(counter.seq + 125).padStart(5, '0')}`;
 
-    const order = await Order.create({
-      orderId,
-      userId: req.user ? req.user.id : null,
-      guestInfo: !req.user
-        ? {
-            email: orderData.address.email,
-            phone: orderData.address.phone,
-            name: `${orderData.address.firstName} ${orderData.address.lastName || ''}`.trim(),
-          }
-        : null,
-      items: validatedItems,
-      address: orderData.address,
-      payment: { method: 'online', razorpay_order_id: rzpOrder.id },
-      deliverySlot: orderData.deliverySlot || '',
-      subtotal,
-      discount,
-      couponCode,
-      deliveryCharge,
-      total,
-      status: 'pending',
-      estimatedDelivery: new Date(Date.now() + 4 * 3600000).toISOString(),
-    });
+    let order;
+    try {
+      order = await Order.create({
+        orderId,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        userId: req.user ? req.user.id : null,
+        guestInfo: !req.user
+          ? {
+              email: orderData.address.email,
+              phone: orderData.address.phone,
+              name: `${orderData.address.firstName} ${orderData.address.lastName || ''}`.trim(),
+            }
+          : null,
+        items: validatedItems,
+        address: orderData.address,
+        payment: { method: 'online', mode, razorpay_order_id: rzpOrder.id, status: 'pending' },
+        deliverySlot: orderData.deliverySlot || '',
+        subtotal,
+        discount,
+        couponCode,
+        deliveryCharge,
+        total,
+        status: 'pending',
+        estimatedDelivery: new Date(Date.now() + 4 * 3600000).toISOString(),
+      });
+    } catch (createErr) {
+      if (createErr.code === 11000 && idempotencyKey) {
+        const raced = await Order.findOne({ idempotencyKey });
+        if (raced && raced.payment?.razorpay_order_id) {
+          return res.json({
+            success: true,
+            idempotentReplay: true,
+            razorpayOrderId: raced.payment.razorpay_order_id,
+            mongoOrderId: raced.orderId,
+            amount: raced.total,
+            razorpayKeyId: keyId,
+            razorpayMode: mode,
+          });
+        }
+      }
+      throw createErr;
+    }
 
     res.json({
       success: true,
       razorpayOrderId: rzpOrder.id,
       mongoOrderId: order.orderId,
       amount: total,
-      razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+      razorpayKeyId: keyId,
+      razorpayMode: mode,
     });
   } catch (err) {
     console.error('Razorpay Order Creation Error:', err);
@@ -100,38 +139,44 @@ router.post('/create-order', optionalAuth, async (req, res) => {
 });
 
 router.post('/webhook', async (req, res) => {
-  const secret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
   const signature = req.headers['x-razorpay-signature'];
-  if (!signature || !secret) return res.status(400).send('No signature');
+  if (!signature) return res.status(400).send('No signature');
 
-  const expectedSignature = crypto
-    .createHmac('sha256', secret)
-    .update(req.rawBody || '')
-    .digest('hex');
-
-  if (!safeTimingEqual(expectedSignature, signature)) {
+  if (!verifyWebhookSignature(req.rawBody || '', signature)) {
+    logSecurityEvent({ type: 'webhook_signature_failed', severity: 'critical', req, detail: 'Invalid Razorpay webhook signature' });
     return res.status(400).send('Invalid signature');
   }
 
   const event = req.body?.event;
-  if (event === 'payment.captured') {
-    const payment = req.body.payload?.payment?.entity;
-    const rzpOrderId = payment?.order_id;
-    if (rzpOrderId) {
-      try {
-        const order = await Order.findOne({ 'payment.razorpay_order_id': rzpOrderId });
-        if (order && order.status === 'pending') {
-          if (payment.amount && payment.amount !== Math.round(order.total * 100)) {
-            console.error(`Webhook amount mismatch for ${order.orderId}: expected ${Math.round(order.total * 100)}, got ${payment.amount}`);
-            return res.status(400).send('Amount mismatch');
-          }
-          order.status = 'confirmed';
-          order.payment = {
-            ...order.payment,
-            razorpay_payment_id: payment.id,
-          };
-          await order.save();
+  const payment = req.body?.payload?.payment?.entity;
+  const rzpOrderId = payment?.order_id;
 
+  if (event === 'payment.captured' && rzpOrderId) {
+    try {
+      const existing = await Order.findOne({ 'payment.razorpay_order_id': rzpOrderId });
+      if (existing && existing.status === 'pending') {
+        if (payment.currency && payment.currency !== 'INR') {
+          logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Currency mismatch: ${payment.currency}` });
+          return res.status(400).send('Currency mismatch');
+        }
+        if (payment.amount && payment.amount !== Math.round(existing.total * 100)) {
+          logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Amount mismatch for ${existing.orderId}` });
+          return res.status(400).send('Amount mismatch');
+        }
+        // Atomic transition prevents double stock deduction on concurrent webhooks
+        const order = await Order.findOneAndUpdate(
+          { _id: existing._id, status: 'pending', stockDeducted: { $ne: true } },
+          {
+            $set: {
+              status: 'confirmed',
+              stockDeducted: true,
+              'payment.status': 'captured',
+              'payment.razorpay_payment_id': payment.id,
+            },
+          },
+          { returnDocument: 'after' }
+        );
+        if (order) {
           for (const item of order.items || []) {
             await Product.findOneAndUpdate(
               { _id: item.id, stock: { $gte: item.qty || 1 } },
@@ -141,12 +186,30 @@ router.post('/webhook', async (req, res) => {
           if (order.couponCode) {
             await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } });
           }
-          await syncOrderToShiprocket(order.orderId);
+          const sr = await syncOrderToShiprocket(order.orderId);
+          if (!sr.synced && sr.error) {
+            logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
+          }
           sendOrderStatusPush(order).catch(() => {});
         }
-      } catch (e) {
-        console.error('Webhook error:', e);
       }
+    } catch (e) {
+      console.error('Webhook captured error:', e);
+    }
+  } else if (event === 'payment.failed' && rzpOrderId) {
+    try {
+      const order = await Order.findOne({ 'payment.razorpay_order_id': rzpOrderId });
+      if (order && order.status === 'pending') {
+        order.payment = {
+          ...order.payment,
+          status: 'failed',
+          razorpay_payment_id: payment.id || order.payment?.razorpay_payment_id,
+          error: payment.error_description || payment.error_reason || 'Payment failed',
+        };
+        await order.save();
+      }
+    } catch (e) {
+      console.error('Webhook failed-payment error:', e);
     }
   }
 

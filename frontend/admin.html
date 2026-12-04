@@ -26,6 +26,7 @@
     <div class="nav-item" onclick="showPanel('categories',this)"><span class="icon">🗂️</span> Categories</div>
     <div class="nav-item" onclick="showPanel('coupons',this)"><span class="icon">🏷️</span> Coupons</div>
     <div class="nav-item" onclick="showPanel('campaigns',this)"><span class="icon">🔔</span> Push Campaigns</div>
+    <div class="nav-item" onclick="showPanel('security',this)"><span class="icon">🛡️</span> Security</div>
     <div class="nav-section">Settings</div>
     <div class="nav-item" onclick="showPanel('settings',this)"><span class="icon">⚙️</span> Settings</div>
     <div class="nav-item" onclick="window.open('/','_blank')"><span class="icon">🌐</span> View Store</div>
@@ -232,6 +233,24 @@
           <div class="form-group"><label>Target URL</label><input type="text" id="camp-url" value="/#shop"/></div>
           <button class="topbar-btn btn-primary" id="sendCampBtn" onclick="sendPushCampaign()">Send Campaign to Opted-In Customers</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ====== SECURITY MONITOR ====== -->
+    <div class="panel" id="panel-security" style="display:none">
+      <div class="stats-grid" style="grid-template-columns:repeat(2,1fr);max-width:520px">
+        <div class="stat-card"><div class="label">Critical Alerts (24h)</div><div class="value" id="sec-critical" style="color:var(--red)">0</div></div>
+        <div class="stat-card"><div class="label">Warnings (24h)</div><div class="value" id="sec-warning">0</div></div>
+      </div>
+      <div class="table-card">
+        <div class="table-header">
+          <h3>Security Events Log</h3>
+          <button class="topbar-btn btn-ghost" onclick="loadSecurityEvents()">Refresh</button>
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>Severity</th><th>Type</th><th>IP</th><th>Path</th><th>Detail</th></tr></thead>
+          <tbody id="securityTable"></tbody>
+        </table>
       </div>
     </div>
 

@@ -17,6 +17,9 @@ router.post('/', auth, isAdmin, async (req, res) => {
     if (!req.body.name || !String(req.body.name).trim()) {
       return res.status(400).json({ error: 'Category name is required' });
     }
+    if (req.body.image && !/^(https?:\/\/|assets\/|data:image\/(png|jpe?g|webp|gif);base64,)/i.test(String(req.body.image).trim())) {
+      return res.status(400).json({ error: 'Invalid category image URL or data format' });
+    }
     const category = await Category.create({
       name: String(req.body.name).trim(),
       emoji: req.body.emoji || '📦',

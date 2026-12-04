@@ -6,6 +6,12 @@ const Product = require('../models/Product');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 
+function isSafeImage(val) {
+  if (!val) return true;
+  const s = String(val).trim();
+  return /^https?:\/\//i.test(s) || /^assets\//i.test(s) || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s);
+}
+
 // ── GET ALL PRODUCTS ─────────────────────────────────────────
 router.get('/', requireDb, async (req, res) => {
   try {
@@ -58,6 +64,9 @@ router.post('/', auth, isAdmin, async (req, res) => {
     if (Number.isNaN(parsedStock) || parsedStock < 0) {
       return res.status(400).json({ success: false, message: 'Stock must be a non-negative integer' });
     }
+    if (!isSafeImage(image)) {
+      return res.status(400).json({ success: false, message: 'Invalid image URL or data format' });
+    }
 
     const product = await Product.create({
       name:        String(name).trim(),
@@ -96,6 +105,9 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     const parsedStock = stock !== undefined ? parseInt(stock, 10) : undefined;
     if (parsedStock !== undefined && (Number.isNaN(parsedStock) || parsedStock < 0)) {
       return res.status(400).json({ success: false, message: 'Stock must be a non-negative integer' });
+    }
+    if (image !== undefined && !isSafeImage(image)) {
+      return res.status(400).json({ success: false, message: 'Invalid image URL or data format' });
     }
 
     const updated = await Product.findByIdAndUpdate(
