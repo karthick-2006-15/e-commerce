@@ -1471,3 +1471,112 @@ if (initialHash && ['shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders']
   navigate(initialHash);
 }
 
+// ============================================================
+// PWA INSTALL & WEB PUSH NOTIFICATIONS
+// ============================================================
+let _deferredInstallPrompt = null;
+let _swRegistration = null;
+
+function isIosSafari() {
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  return isIOS && !isStandalone;
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      _swRegistration = await navigator.serviceWorker.register('/sw.js');
+      const existingSub = await _swRegistration.pushManager?.getSubscription();
+      const btn = document.getElementById('pushOptInBtn');
+      if (existingSub && btn) {
+        btn.textContent = 'Notifications Enabled';
+      }
+    } catch (e) {
+      console.warn('SW registration failed:', e);
+    }
+  });
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  _deferredInstallPrompt = e;
+  const installBtn = document.getElementById('pwaInstallBtn');
+  if (installBtn) installBtn.style.display = 'inline-block';
+});
+
+window.addEventListener('load', () => {
+  if (isIosSafari()) {
+    const txt = document.getElementById('pwaStatusText');
+    if (txt) {
+      txt.textContent = 'iPhone: Tap Share → "Add to Home Screen" (iOS 16.4+ required for Web Push notifications).';
+    }
+  }
+});
+
+async function promptPwaInstall() {
+  if (_deferredInstallPrompt) {
+    _deferredInstallPrompt.prompt();
+    const { outcome } = await _deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      showToast('Swamy Bakery app installed!');
+      const installBtn = document.getElementById('pwaInstallBtn');
+      if (installBtn) installBtn.style.display = 'none';
+    }
+    _deferredInstallPrompt = null;
+  } else if (isIosSafari()) {
+    showToast('Tap Share → "Add to Home Screen" to install on iPhone.');
+  }
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; ++i) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function enablePushNotifications(orderId = null) {
+  if (isIosSafari()) {
+    showToast('On iPhone, add this app to Home Screen first (iOS 16.4+) to enable push notifications.');
+    return;
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    showToast('Push notifications are not supported in this browser.');
+    return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      showToast('Notification permission was not granted.');
+      return;
+    }
+    const reg = _swRegistration || await navigator.serviceWorker.ready;
+    const keyRes = await fetch(`${API_BASE}/push/vapid-public-key`).then(r => r.json());
+    if (!keyRes.success || !keyRes.publicKey) {
+      showToast('Push notifications are not configured on server.');
+      return;
+    }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
+      });
+    }
+    const promoOptIn = Boolean(document.getElementById('promoOptInChk')?.checked);
+    await apiFetch('/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ subscription: sub.toJSON(), promoOptIn, orderOptIn: true, orderId }),
+    });
+    const btn = document.getElementById('pushOptInBtn');
+    if (btn) btn.textContent = 'Notifications Enabled';
+    showToast(promoOptIn ? 'Order & promo notifications enabled!' : 'Order notifications enabled!');
+  } catch (err) {
+    showToast('Could not enable notifications: ' + err.message);
+  }
+}
+

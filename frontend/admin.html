@@ -25,6 +25,7 @@
     <div class="nav-section">Store</div>
     <div class="nav-item" onclick="showPanel('categories',this)"><span class="icon">🗂️</span> Categories</div>
     <div class="nav-item" onclick="showPanel('coupons',this)"><span class="icon">🏷️</span> Coupons</div>
+    <div class="nav-item" onclick="showPanel('campaigns',this)"><span class="icon">🔔</span> Push Campaigns</div>
     <div class="nav-section">Settings</div>
     <div class="nav-item" onclick="showPanel('settings',this)"><span class="icon">⚙️</span> Settings</div>
     <div class="nav-item" onclick="window.open('/','_blank')"><span class="icon">🌐</span> View Store</div>
@@ -213,6 +214,24 @@
           <thead><tr><th>Code</th><th>Discount</th><th>Type</th><th>Min Order</th><th>Uses</th><th>Active</th><th>Actions</th></tr></thead>
           <tbody id="couponsTable"></tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- ====== CAMPAIGNS ====== -->
+    <div class="panel" id="panel-campaigns" style="display:none">
+      <div class="stats-grid" style="grid-template-columns:repeat(3,1fr)">
+        <div class="stat-card"><div class="label">Total Subscribers</div><div class="value" id="push-total">0</div></div>
+        <div class="stat-card"><div class="label">Promo Opt-In</div><div class="value" id="push-promo">0</div></div>
+        <div class="stat-card"><div class="label">Order Updates Opt-In</div><div class="value" id="push-order">0</div></div>
+      </div>
+      <div class="table-card" style="max-width:640px">
+        <div class="table-header"><h3>Send Promotional Push Campaign</h3></div>
+        <div style="padding:1.5rem">
+          <div class="form-group"><label>Notification Title *</label><input type="text" id="camp-title" placeholder="Fresh Festive Snacks Ready!"/></div>
+          <div class="form-group"><label>Message *</label><textarea id="camp-body" rows="3" placeholder="Use code SWAMY10 for 10% off orders above ₹500."></textarea></div>
+          <div class="form-group"><label>Target URL</label><input type="text" id="camp-url" value="/#shop"/></div>
+          <button class="topbar-btn btn-primary" id="sendCampBtn" onclick="sendPushCampaign()">Send Campaign to Opted-In Customers</button>
+        </div>
       </div>
     </div>
 

@@ -222,6 +222,36 @@ describe('API Security, Validation & Static Asset Tests', () => {
     const missingOrder = await request('POST', '/api/shiprocket/webhook', {}, { 'x-api-key': 'sr-test-secret' });
     assert.equal(missingOrder.status, 400);
   });
+
+  it('serves PWA manifest.webmanifest, sw.js, and VAPID public key', async () => {
+    const manifest = await request('GET', '/manifest.webmanifest');
+    assert.equal(manifest.status, 200);
+    assert.equal(manifest.body.display, 'standalone');
+    assert.ok(Array.isArray(manifest.body.icons) && manifest.body.icons.length >= 2);
+
+    const sw = await request('GET', '/sw.js');
+    assert.equal(sw.status, 200);
+    assert.match(sw.text, /showNotification/);
+
+    process.env.VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || 'test-vapid-pub';
+    const vapid = await request('GET', '/api/push/vapid-public-key');
+    assert.equal(vapid.status, 200);
+    assert.ok(vapid.body.publicKey);
+  });
+
+  it('enforces admin RBAC and validation on Web Push endpoints', async () => {
+    const noAuthStats = await request('GET', '/api/push/stats');
+    assert.equal(noAuthStats.status, 401);
+
+    const userStats = await request('GET', '/api/push/stats', null, { Authorization: `Bearer ${userToken}` });
+    assert.equal(userStats.status, 403);
+
+    const userCamp = await request('POST', '/api/push/campaign', { title: 'Hi', body: 'Sale' }, { Authorization: `Bearer ${userToken}` });
+    assert.equal(userCamp.status, 403);
+
+    const adminBadCamp = await request('POST', '/api/push/campaign', { title: '', body: '' }, { Authorization: `Bearer ${adminToken}` });
+    assert.ok([400, 503].includes(adminBadCamp.status));
+  });
 });
 
 describe('Shiprocket Payload & Status Mapping Tests', () => {

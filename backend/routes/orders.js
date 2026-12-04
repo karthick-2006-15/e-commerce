@@ -8,6 +8,7 @@ const { auth, optionalAuth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const { calculateOrderTotals } = require('../utils/pricing');
 const { syncOrderToShiprocket } = require('../services/shiprocket');
+const { sendOrderStatusPush } = require('../services/push');
 const crypto      = require('crypto');
 
 const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_delivery', 'delivered', 'cancelled'];
@@ -76,6 +77,7 @@ orderRouter.post('/', optionalAuth, async (req, res) => {
       if (!syncResult.synced && syncResult.error) {
         console.error('⚠️ Shiprocket sync failed (saved for retry):', syncResult.error);
       }
+      sendOrderStatusPush(syncResult.order || order).catch(() => {});
 
       return res.json({ success: true, order: syncResult.order || order });
     }
@@ -133,6 +135,7 @@ orderRouter.post('/', optionalAuth, async (req, res) => {
     if (!syncResult.synced && syncResult.error) {
       console.error('⚠️ Shiprocket sync failed (saved for retry):', syncResult.error);
     }
+    sendOrderStatusPush(syncResult.order || order).catch(() => {});
 
     res.status(201).json({ success: true, order: syncResult.order || order });
   } catch (err) {
@@ -227,6 +230,9 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
     }
 
     await order.save();
+    if (order.status !== oldStatus) {
+      sendOrderStatusPush(order).catch(() => {});
+    }
     res.json({ success: true, order });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

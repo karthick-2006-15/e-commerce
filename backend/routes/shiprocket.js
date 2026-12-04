@@ -12,6 +12,7 @@ const {
   refreshOrderShipmentStatus,
   mapShiprocketStatusToOrderStatus,
 } = require('../services/shiprocket');
+const { sendOrderStatusPush } = require('../services/push');
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -193,6 +194,7 @@ router.post('/webhook', async (req, res) => {
     const order = await Order.findOne(query);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
 
+    const oldStatus = order.status;
     if (payload.awb) order.awbCode = String(payload.awb);
     if (payload.courier_name) order.courierName = String(payload.courier_name);
     if (payload.current_status) {
@@ -202,6 +204,9 @@ router.post('/webhook', async (req, res) => {
     }
     order.shiprocketLastSyncAt = new Date();
     await order.save();
+    if (order.status !== oldStatus) {
+      sendOrderStatusPush(order).catch(() => {});
+    }
 
     res.json({ success: true });
   } catch (err) {

@@ -9,6 +9,7 @@ const Coupon = require('../models/Coupon');
 const Counter = require('../models/Counter');
 const { calculateOrderTotals } = require('../utils/pricing');
 const { syncOrderToShiprocket } = require('../services/shiprocket');
+const { sendOrderStatusPush } = require('../services/push');
 
 function safeTimingEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -141,6 +142,7 @@ router.post('/webhook', async (req, res) => {
             await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } });
           }
           await syncOrderToShiprocket(order.orderId);
+          sendOrderStatusPush(order).catch(() => {});
         }
       } catch (e) {
         console.error('Webhook error:', e);

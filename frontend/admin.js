@@ -125,13 +125,14 @@ function showPanel(name, el) {
   if (el) el.classList.add('active');
   document.getElementById('pageTitle').textContent = {
     dashboard:'Dashboard', products:'Products', orders:'Orders',
-    customers:'Customers', categories:'Categories', coupons:'Coupons', settings:'Settings'
+    customers:'Customers', categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', settings:'Settings'
   }[name] || name;
   if (name === 'products')   loadProducts();
   if (name === 'orders')     loadOrders();
   if (name === 'customers')  loadCustomers();
   if (name === 'categories') loadCategories();
   if (name === 'coupons')    loadCoupons();
+  if (name === 'campaigns')  loadCampaignStats();
 }
 
 function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
@@ -864,6 +865,53 @@ async function deleteCoupon(id) {
     loadCoupons();
   } catch (e) {
     toast('Error: ' + e.message, 'red');
+  }
+}
+
+// ============================================================
+// PUSH CAMPAIGNS
+// ============================================================
+async function loadCampaignStats() {
+  try {
+    const res = await fetch(`${API_BASE}/push/stats`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) { logout(); return; }
+    const data = await res.json();
+    if (data.success) {
+      document.getElementById('push-total').textContent = data.total ?? 0;
+      document.getElementById('push-promo').textContent = data.promoOptIn ?? 0;
+      document.getElementById('push-order').textContent = data.orderOptIn ?? 0;
+    }
+  } catch {
+    toast('Could not load push subscriber stats', 'red');
+  }
+}
+
+async function sendPushCampaign() {
+  const title = document.getElementById('camp-title')?.value.trim();
+  const body  = document.getElementById('camp-body')?.value.trim();
+  const url   = document.getElementById('camp-url')?.value.trim() || '/#shop';
+  if (!title || !body) { toast('Title and message are required', 'red'); return; }
+  const btn = document.getElementById('sendCampBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    const res = await fetch(`${API_BASE}/push/campaign`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ title, body, url }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      toast('Campaign failed: ' + (data.message || 'Error'), 'red');
+      return;
+    }
+    toast(`Campaign sent to ${data.sent}/${data.total} opted-in subscribers!`, 'green');
+    document.getElementById('camp-title').value = '';
+    document.getElementById('camp-body').value = '';
+    loadCampaignStats();
+  } catch (e) {
+    toast('Network error: ' + e.message, 'red');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send Campaign to Opted-In Customers'; }
   }
 }
 

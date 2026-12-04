@@ -75,6 +75,7 @@ app.use('/api/orders',     require('./routes/orders'));
 app.use('/api/users',      require('./routes/users'));
 app.use('/api/shiprocket', require('./routes/shiprocket'));
 app.use('/api/payments',   require('./routes/payments'));
+app.use('/api/push',       require('./routes/push'));
 
 // ─── DB Connection ────────────────────────────────────────────
 // Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1

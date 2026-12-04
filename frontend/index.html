@@ -6,6 +6,11 @@
 <title>Swamy Bakery — Freshly Baked Happiness, Delivered</title>
 <meta name="description" content="Swamy Bakery — Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000."/>
 <meta name="theme-color" content="#1F2A44"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+<meta name="apple-mobile-web-app-title" content="Swamy Bakery"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<link rel="apple-touch-icon" href="/assets/icon-192.png"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link rel="preload" as="image" href="/assets/hero-snacks-mobile.webp" media="(max-width: 640px)" fetchpriority="high"/>
@@ -557,6 +562,19 @@
     </div>
 
     <hr class="footer-divider"/>
+    <div id="pwaBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,252,247,0.08);border:1px solid rgba(201,150,43,0.35);border-radius:12px;padding:12px 16px;margin-bottom:1.5rem">
+      <div style="font-size:0.84rem;color:var(--color-background)">
+        <strong style="color:var(--color-accent)">Swamy Bakery App & Alerts</strong>
+        <div id="pwaStatusText" style="font-size:0.78rem;color:var(--color-surface);opacity:0.9;margin-top:2px">Get live order tracking alerts &amp; optional festive offers.</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button id="pwaInstallBtn" type="button" onclick="promptPwaInstall()" style="display:none;background:var(--color-accent);color:var(--color-primary);font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Install App</button>
+        <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--color-surface);cursor:pointer">
+          <input type="checkbox" id="promoOptInChk" style="accent-color:var(--color-accent)"/> Promo Offers
+        </label>
+        <button id="pushOptInBtn" type="button" onclick="enablePushNotifications()" style="background:#C43E0C;color:#FFFFFF;font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Enable Notifications</button>
+      </div>
+    </div>
     <div class="footer-bottom">
       <p>© 2025 Swamy Bakery. All rights reserved. Made with <i class="ph ph-heart"></i> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
       <div class="footer-trust">
