@@ -12,7 +12,10 @@ const {
 
 // ── GET /api/push/vapid-public-key ────────────────────────────
 router.get('/vapid-public-key', (req, res) => {
-  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  let publicKey = String(process.env.VAPID_PUBLIC_KEY || '').trim();
+  if ((publicKey.startsWith('"') && publicKey.endsWith('"')) || (publicKey.startsWith("'") && publicKey.endsWith("'"))) {
+    publicKey = publicKey.slice(1, -1).trim();
+  }
   if (!publicKey) {
     return res.status(503).json({ success: false, message: 'Web Push is not configured' });
   }

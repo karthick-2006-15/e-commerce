@@ -12,6 +12,9 @@ const {
   normalizeAdminPushPrefs,
   sendAdminAlert,
 } = require('../services/adminPush');
+const { getVapidConfigStatus } = require('../services/push');
+const { cleanEnvValue } = require('../services/razorpay');
+const mongoose = require('mongoose');
 
 const LOW_STOCK_THRESHOLD = 5;
 
@@ -253,6 +256,53 @@ router.post('/push/test', auth, isAdmin, requireDb, async (req, res) => {
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
+});
+
+// ── GET /api/admin/config-health (Safe boolean readiness — NEVER exposes secrets) ──
+router.get('/config-health', auth, isAdmin, (req, res) => {
+  const mode = cleanEnvValue(process.env.RAZORPAY_MODE || 'test').toLowerCase() === 'live' ? 'live' : 'test';
+  const rzpKeyId = cleanEnvValue(
+    mode === 'live'
+      ? (process.env.RAZORPAY_LIVE_KEY_ID || process.env.RAZORPAY_KEY_ID)
+      : (process.env.RAZORPAY_TEST_KEY_ID || process.env.RAZORPAY_KEY_ID)
+  );
+  const rzpKeySecret = cleanEnvValue(
+    mode === 'live'
+      ? (process.env.RAZORPAY_LIVE_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET)
+      : (process.env.RAZORPAY_TEST_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET)
+  );
+  const rzpWebhookSecret = cleanEnvValue(
+    mode === 'live'
+      ? (process.env.RAZORPAY_LIVE_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET)
+      : (process.env.RAZORPAY_TEST_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET)
+  );
+  const keyPrefix = rzpKeyId.startsWith('rzp_live_') ? 'rzp_live_' : (rzpKeyId.startsWith('rzp_test_') ? 'rzp_test_' : (rzpKeyId ? 'unknown' : 'missing'));
+  const modeKeyAligned = (mode === 'live' && keyPrefix === 'rzp_live_') || (mode === 'test' && keyPrefix === 'rzp_test_');
+
+  res.json({
+    success: true,
+    nodeEnv: process.env.NODE_ENV || 'development',
+    mongo: {
+      connected: mongoose.connection.readyState === 1,
+      envVarUsed: process.env.MONGO_URI ? 'MONGO_URI' : (process.env.MONGODB_URI ? 'MONGODB_URI' : 'MISSING'),
+    },
+    razorpay: {
+      mode,
+      keyPrefix,
+      hasKeyId: Boolean(rzpKeyId),
+      hasKeySecret: Boolean(rzpKeySecret),
+      hasWebhookSecret: Boolean(rzpWebhookSecret),
+      modeKeyAligned,
+    },
+    vapid: getVapidConfigStatus(),
+    shiprocket: {
+      configured: Boolean(process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD),
+      hasWebhookToken: Boolean(process.env.SHIPROCKET_WEBHOOK_TOKEN),
+    },
+    smtp: {
+      configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
+    },
+  });
 });
 
 module.exports = router;

@@ -96,8 +96,12 @@
   <button type="button" class="mbn-item" id="mbn-shop" onclick="navigate('shop')">
     <i class="ph ph-storefront"></i><span>Shop</span>
   </button>
-  <button type="button" class="mbn-item" id="mbn-categories" onclick="navigateToCategories()">
-    <i class="ph ph-squares-four"></i><span>Categories</span>
+  <button type="button" class="mbn-item" id="mbn-cart" onclick="navigate('cart')" aria-label="Cart">
+    <span class="mbn-icon-wrap">
+      <i class="ph ph-shopping-cart"></i>
+      <span class="mbn-cart-badge" id="mbnCartBadge" style="display:none">0</span>
+    </span>
+    <span>Cart</span>
   </button>
   <button type="button" class="mbn-item" id="mbn-myorders" onclick="navigate('myorders')">
     <i class="ph ph-package"></i><span>Orders</span>
@@ -136,8 +140,8 @@
         <i class="ph ph-heart"></i>
         <span class="cart-badge wish-badge" id="wishBadge" style="display:none">0</span>
       </button>
-      <button type="button" class="nav-icon-btn" onclick="navigate('cart')" title="Cart" aria-label="Cart">
-        <i class="ph ph-shopping-bag"></i>
+      <button type="button" class="nav-icon-btn" id="headerCartBtn" onclick="navigate('cart')" title="Cart" aria-label="Cart">
+        <i class="ph ph-shopping-cart"></i>
         <span class="cart-badge" id="cartBadge">0</span>
       </button>
       <button type="button" class="hamburger" id="hamburgerBtn" onclick="toggleMobileMenu()" aria-label="Open menu" aria-expanded="false" aria-controls="mobileMenu"><span></span><span></span><span></span></button>

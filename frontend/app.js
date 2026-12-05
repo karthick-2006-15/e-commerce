@@ -990,6 +990,7 @@ function addToCart(pid, qty = 1, weightGrams = 250) {
   if (existing) existing.qty = Math.min(maxAllowed, existing.qty + qty);
   else cart.push({ key, id: String(pid), weight: validWeight, price: computedPrice, qty: Math.min(maxAllowed, qty) });
   saveCart();
+  triggerCartAddedFeedback();
   const wLabel = validWeight >= 1000 ? (validWeight / 1000) + 'kg' : validWeight + 'g';
   showToast(`Added (${wLabel}) to cart! <i class="ph ph-shopping-cart"></i>`);
 }
@@ -1021,10 +1022,25 @@ function getCheckoutIdempotencyKey() {
   return key;
 }
 
+function triggerCartAddedFeedback() {
+  ['headerCartBtn', 'mbn-cart'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('cart-bump');
+    void el.offsetWidth;
+    el.classList.add('cart-bump');
+  });
+}
+
 function updateCartBadge() {
   const total = cart.reduce((s,c) => s + c.qty, 0);
   const el = document.getElementById('cartBadge');
   if (el) el.textContent = total;
+  const mbnEl = document.getElementById('mbnCartBadge');
+  if (mbnEl) {
+    mbnEl.textContent = total > 99 ? '99+' : String(total);
+    mbnEl.style.display = total > 0 ? 'flex' : 'none';
+  }
   const sbbEl = document.getElementById('sbbBadge');
   if (sbbEl) sbbEl.textContent = total;
 }
@@ -1117,13 +1133,36 @@ function renderCart() {
       <button class="btn-primary cart-inline-checkout-btn" style="width:100%;justify-content:center;margin-bottom:0.8rem;margin-top:0.5rem" onclick="navigate('checkout')">Proceed to Checkout →</button>
       <button class="btn-outline" style="width:100%;justify-content:center" onclick="navigate('shop')">Continue Shopping</button>
     </div>
-    <div class="cart-sticky-checkout">
+    <div class="cart-sticky-checkout" id="cartStickyCheckout">
       <div>
         <div style="font-size:0.72rem;color:var(--text2)">${totalSavings > 0 ? `Saving ₹${totalSavings} · ` : ''}Total Payable</div>
         <div style="font-size:1.15rem;font-weight:700;color:var(--color-primary)">₹${total}</div>
       </div>
-      <button class="btn-primary" style="flex:1;padding:12px 18px" onclick="navigate('checkout')">Checkout →</button>
+      <button class="btn-primary" style="flex:1;justify-content:center;padding:12px 16px" onclick="navigate('checkout')">Proceed to Checkout →</button>
     </div>`;
+  setupCartStickyCheckoutObserver();
+}
+
+let _cartStickyObserver = null;
+function setupCartStickyCheckoutObserver() {
+  if (_cartStickyObserver) {
+    _cartStickyObserver.disconnect();
+    _cartStickyObserver = null;
+  }
+  const stickyEl = document.getElementById('cartStickyCheckout');
+  if (!stickyEl || typeof IntersectionObserver === 'undefined') return;
+  const targets = [
+    document.querySelector('#page-cart .cart-inline-checkout-btn'),
+    document.querySelector('footer'),
+  ].filter(Boolean);
+  if (!targets.length) return;
+  const visibleMap = new Map();
+  _cartStickyObserver = new IntersectionObserver((entries) => {
+    entries.forEach(e => visibleMap.set(e.target, e.isIntersecting));
+    const shouldHide = Array.from(visibleMap.values()).some(Boolean);
+    stickyEl.classList.toggle('is-hidden', shouldHide);
+  }, { threshold: 0.15 });
+  targets.forEach(t => _cartStickyObserver.observe(t));
 }
 
 async function applyPromo() {

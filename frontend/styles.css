@@ -1623,6 +1623,32 @@ html, body { overflow-x: clip; max-width: 100vw; }
     transition: color var(--t-fast), background var(--t-fast);
   }
   .mbn-item i { font-size: 1.25rem; }
+  .mbn-icon-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .mbn-cart-badge {
+    position: absolute;
+    top: -6px;
+    right: -10px;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--color-cta);
+    color: #fff;
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--color-background);
+    box-shadow: 0 2px 6px rgba(217,72,15,0.32);
+  }
   .mbn-item.active {
     color: #C43E0C;
     font-weight: 700;
@@ -1702,6 +1728,14 @@ html, body { overflow-x: clip; max-width: 100vw; }
   #page-product { padding-bottom: calc(145px + env(safe-area-inset-bottom)); }
 }
 
+/* Subtle one-shot cart add feedback (no blinking/looping) */
+@keyframes cartBump {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+.cart-bump { animation: cartBump 280ms ease-out; }
+
 /* Mobile Cart Sticky Checkout */
 .cart-sticky-checkout { display: none; }
 @media (max-width: 768px) {
@@ -1709,18 +1743,24 @@ html, body { overflow-x: clip; max-width: 100vw; }
     position: fixed;
     left: 0;
     right: 0;
-    bottom: calc(58px + env(safe-area-inset-bottom));
+    bottom: calc(60px + env(safe-area-inset-bottom));
     z-index: 970;
     background: var(--color-background);
     border-top: 1px solid var(--color-border);
-    box-shadow: 0 -4px 16px rgba(31,42,68,0.10);
+    box-shadow: 0 -4px 16px rgba(31,42,68,0.12);
     padding: 10px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    transition: transform 200ms ease, opacity 200ms ease;
   }
-  #page-cart { padding-bottom: calc(145px + env(safe-area-inset-bottom)); }
+  .cart-sticky-checkout.is-hidden {
+    transform: translateY(120%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  #page-cart { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
 }
 
 /* Account Dashboard */

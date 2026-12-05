@@ -1823,7 +1823,9 @@ describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests',
       createdOrderId = confirmRes.body.order.orderId;
 
       // Allow async push promise to settle
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 20 && deliveredPushes.filter(p => p.payload.title === 'Order Confirmed').length < 2; i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
 
       // Verify stock deducted ONCE (15 -> 14) & coupon used ONCE
       assert.equal((await Product.findById(testProduct._id).lean()).stock, 14);
@@ -1847,7 +1849,9 @@ describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests',
       // 6. Admin updates status -> out_for_delivery -> delivered; verify notifications delivered ONCE each
       const upd1 = await eReq('PUT', `/api/orders/${createdOrderId}`, { status: 'out_for_delivery' }, { Authorization: `Bearer ${adminToken}` });
       assert.equal(upd1.status, 200);
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 20 && deliveredPushes.filter(p => p.payload.title === 'Out for Delivery').length < 2; i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
       assert.equal(deliveredPushes.filter(p => p.payload.title === 'Out for Delivery').length, 2);
 
       // Repeating same status update must NOT send duplicate push
@@ -1857,7 +1861,9 @@ describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests',
 
       const upd2 = await eReq('PUT', `/api/orders/${createdOrderId}`, { status: 'delivered' }, { Authorization: `Bearer ${adminToken}` });
       assert.equal(upd2.status, 200);
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 20 && deliveredPushes.filter(p => p.payload.title === 'Order Delivered').length < 2; i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
       assert.equal(deliveredPushes.filter(p => p.payload.title === 'Order Delivered').length, 2);
 
       // 7. Promotional campaign targets ONLY opted-in ep1 (NOT ep2)
@@ -2084,7 +2090,9 @@ describe('Swamy Bakery Admin Mobile PWA, Push Alerts & Dashboard API Tests', () 
       }, { Authorization: `Bearer ${custToken}` });
       assert.equal(confirm.status, 200);
       createdOrderId = confirm.body.order.orderId;
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 20 && adminAlerts.filter(a => a.payload.title.includes(`New Paid Order #${createdOrderId}`)).length < 2; i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
 
       assert.equal(adminAlerts.filter(a => a.payload.title.includes(`New Paid Order #${createdOrderId}`)).length, 2);
       assert.equal(adminAlerts.filter(a => a.payload.title === 'Low Stock Alert').length, 2);
@@ -2101,13 +2109,31 @@ describe('Swamy Bakery Admin Mobile PWA, Push Alerts & Dashboard API Tests', () 
       // 6. Order cancellation triggers deduplicated Order Cancelled admin alert
       const cancelRes = await aReq('PUT', `/api/orders/${createdOrderId}`, { status: 'cancelled' }, { Authorization: `Bearer ${adminToken}` });
       assert.equal(cancelRes.status, 200);
-      await new Promise(r => setTimeout(r, 150));
+      for (let i = 0; i < 20 && adminAlerts.filter(a => a.payload.title.includes(`Order Cancelled #${createdOrderId}`)).length < 2; i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
       assert.equal(adminAlerts.filter(a => a.payload.title.includes(`Order Cancelled #${createdOrderId}`)).length, 2);
 
       // 7. Unsubscribe removes admin device cleanly
       const unsub = await aReq('POST', '/api/admin/push/unsubscribe', { endpoint: ep1 }, { Authorization: `Bearer ${adminToken}` });
       assert.equal(unsub.status, 200);
       assert.equal(await AdminPushSubscription.countDocuments({ endpoint: ep1 }), 0);
+
+      // 8. Safe config-health diagnostic endpoint (RBAC + no secret leakage)
+      const cfgNoAuth = await aReq('GET', '/api/admin/config-health');
+      assert.equal(cfgNoAuth.status, 401);
+      const cfgOk = await aReq('GET', '/api/admin/config-health', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(cfgOk.status, 200);
+      assert.equal(typeof cfgOk.body.razorpay.modeKeyAligned, 'boolean');
+      assert.equal(typeof cfgOk.body.vapid.configured, 'boolean');
+      assert.equal(cfgOk.text.includes(process.env.RAZORPAY_KEY_SECRET || 'NEVER'), false, 'Config health must NEVER leak secrets');
+
+      // 9. formatRazorpayError maps upstream Razorpay 401 SDK object to 502 with clear message
+      const { formatRazorpayError, cleanEnvValue } = require('../services/razorpay');
+      const mapped = formatRazorpayError({ statusCode: 401, error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } });
+      assert.equal(mapped.statusCode, 502);
+      assert.match(mapped.message, /Payment gateway authentication failed/i);
+      assert.equal(cleanEnvValue(' "rzp_test_123" '), 'rzp_test_123');
     } finally {
       setAdminPushSenderForTest(null);
       if (createdOrderId) await Order.deleteOne({ orderId: createdOrderId }).catch(() => {});

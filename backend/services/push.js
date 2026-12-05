@@ -48,15 +48,40 @@ function normalizeNotificationPrefs(input = {}, fallback = DEFAULT_PREFERENCES) 
   return { preferences: { transactional, promotional }, orderOptIn, promoOptIn };
 }
 
+function cleanEnv(val) {
+  let s = String(val || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function getVapidConfigStatus() {
+  const pub = cleanEnv(process.env.VAPID_PUBLIC_KEY);
+  const priv = cleanEnv(process.env.VAPID_PRIVATE_KEY);
+  const subj = cleanEnv(process.env.VAPID_SUBJECT || 'mailto:swamybakery3@gmail.com');
+  return {
+    configured: Boolean(pub && priv),
+    hasPublicKey: Boolean(pub),
+    hasPrivateKey: Boolean(priv),
+    hasSubject: Boolean(subj),
+  };
+}
+
 function ensureVapid() {
   if (_vapidConfigured) return true;
-  const pub = process.env.VAPID_PUBLIC_KEY;
-  const priv = process.env.VAPID_PRIVATE_KEY;
-  const subj = process.env.VAPID_SUBJECT || 'mailto:swamybakery3@gmail.com';
+  const pub = cleanEnv(process.env.VAPID_PUBLIC_KEY);
+  const priv = cleanEnv(process.env.VAPID_PRIVATE_KEY);
+  const subj = cleanEnv(process.env.VAPID_SUBJECT || 'mailto:swamybakery3@gmail.com');
   if (!pub || !priv) return false;
-  webpush.setVapidDetails(subj, pub, priv);
-  _vapidConfigured = true;
-  return true;
+  try {
+    webpush.setVapidDetails(subj, pub, priv);
+    _vapidConfigured = true;
+    return true;
+  } catch (err) {
+    console.error('Invalid VAPID configuration:', err.message);
+    return false;
+  }
 }
 
 const STATUS_MESSAGES = {
@@ -172,6 +197,7 @@ async function sendPromoCampaignPush({ title, body, url = '/#shop', category = '
 module.exports = {
   DEFAULT_PREFERENCES,
   normalizeNotificationPrefs,
+  getVapidConfigStatus,
   ensureVapid,
   setWebPushSenderForTest,
   sendOrderStatusPush,

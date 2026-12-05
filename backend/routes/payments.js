@@ -18,6 +18,7 @@ const {
 const {
   getRazorpayConfig,
   getRazorpayClient,
+  formatRazorpayError,
   verifyWebhookSignature,
 } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
@@ -169,8 +170,9 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       razorpayMode: mode,
     });
   } catch (err) {
-    console.error('Razorpay Order Creation Error:', err);
-    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+    const formatted = formatRazorpayError(err);
+    console.error('Razorpay Order Creation Error:', formatted.message);
+    res.status(formatted.statusCode).json({ success: false, message: formatted.message });
   }
 });
 

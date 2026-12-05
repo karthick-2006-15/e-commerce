@@ -156,7 +156,7 @@ if (currentDnsServers.length === 0 || currentDnsServers.every(s => s === '127.0.
 mongoose.set('bufferCommands', false);
 
 function getSanitizedMongoUri() {
-  let uri = (process.env.MONGO_URI || '').trim();
+  let uri = (process.env.MONGO_URI || process.env.MONGODB_URI || '').trim();
   if ((uri.startsWith('"') && uri.endsWith('"')) || (uri.startsWith("'") && uri.endsWith("'"))) {
     uri = uri.slice(1, -1).trim();
   }
