@@ -176,6 +176,11 @@ async function finalizePaidSession({
     }
     const latestOrder = session.orderId ? await Order.findOne({ orderId: session.orderId }) : null;
     if (latestOrder) return { order: latestOrder, alreadyConfirmed: true };
+    if (session.status === 'paid' && session.orderId) {
+      const err = new Error(`Order ${session.orderId} linked to this paid session was removed; automatic recreation is blocked.`);
+      err.statusCode = 410;
+      throw err;
+    }
     const err = new Error('Payment is being processed. Please refresh in a moment.');
     err.statusCode = 409;
     throw err;

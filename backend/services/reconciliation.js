@@ -240,6 +240,44 @@ async function reconcileSingleSession(sessionIdentifier, {
           session: lockedSession,
         };
       }
+      // GUARD: If the session was already finalized as paid with an orderId,
+      // and that Order no longer exists (e.g., manually deleted/archived),
+      // NEVER recreate the deleted Order or trigger a duplicate Shiprocket shipment.
+      if (!confirmedOrder) {
+        const reason = `Order ${lockedSession.orderId} linked to this paid session no longer exists; automatic recreation blocked.`;
+        await PaymentSession.updateOne(
+          { _id: lockedSession._id },
+          {
+            $set: {
+              reconciliationStatus: 'manual_investigation',
+              needsInvestigationReason: reason,
+              lastVerifiedAt: now,
+            },
+          }
+        );
+        await recordAuditLog({
+          paymentId: lockedSession.razorpayPaymentId,
+          sessionId: lockedSession.sessionId,
+          razorpayOrderId: lockedSession.razorpayOrderId,
+          orderId: lockedSession.orderId,
+          previousStatus: prevStatus,
+          newStatus: lockedSession.status,
+          previousReconciliationStatus: prevRecStatus,
+          newReconciliationStatus: 'manual_investigation',
+          result: 'flagged_investigation',
+          errorDetails: reason,
+          retryCount: lockedSession.retryCount,
+          trigger,
+          adminUser,
+        });
+        return {
+          reconciled: false,
+          alreadyConfirmed: false,
+          flaggedForInvestigation: true,
+          reason,
+          session: lockedSession,
+        };
+      }
     }
 
     // 3. Orphan payment cannot be auto-fulfilled without inventing customer/cart data

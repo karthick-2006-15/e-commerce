@@ -1920,6 +1920,31 @@ async function openRazorpay(amount, addr) {
   }
 }
 
+function clearLocalOrderCache() {
+  try {
+    localStorage.removeItem('swamy_order_history');
+    localStorage.removeItem('swamy_last_order');
+    localStorage.removeItem('swamy_last_order_data');
+    localStorage.removeItem('swamy_pending_checkout');
+    localStorage.removeItem('swamy_checkout_idem');
+  } catch {}
+}
+
+function pruneLocalOrderById(orderId) {
+  if (!orderId) return;
+  try {
+    const idStr = String(orderId);
+    const history = getLocalOrderHistory().filter(o => String(o.id || o.orderId) !== idStr);
+    if (history.length > 0) localStorage.setItem('swamy_order_history', JSON.stringify(history));
+    else localStorage.removeItem('swamy_order_history');
+    if (localStorage.getItem('swamy_last_order') === idStr) localStorage.removeItem('swamy_last_order');
+    const lastData = JSON.parse(localStorage.getItem('swamy_last_order_data') || 'null');
+    if (lastData && String(lastData.id || lastData.orderId) === idStr) {
+      localStorage.removeItem('swamy_last_order_data');
+    }
+  } catch {}
+}
+
 function addToLocalOrderHistory(order) {
   try {
     let history = JSON.parse(localStorage.getItem('swamy_order_history') || '[]');
@@ -1957,22 +1982,70 @@ async function renderMyOrders() {
   showOrdersList();
   const listEl = document.getElementById('myOrdersList');
   renderOrderListSkeletons(listEl, 3);
-  let orders = getLocalOrderHistory();
-  if (orders.length > 0) {
-    renderOrderListHTML(listEl, orders);
-  }
+  let orders = [];
 
   if (authToken) {
+    // Authoritative server fetch — never display stale deleted orders from localStorage
     try {
       const data = await apiFetch('/orders/my-orders');
-      if (data.success && data.orders) {
+      if (data.success && Array.isArray(data.orders)) {
         orders = data.orders;
-        renderOrderListHTML(listEl, orders);
+        if (orders.length === 0) {
+          clearLocalOrderCache();
+        } else {
+          try {
+            localStorage.setItem('swamy_order_history', JSON.stringify(orders.slice(0, 50)));
+            const validIds = new Set(orders.map(o => String(o.id || o.orderId)));
+            const lastId = localStorage.getItem('swamy_last_order');
+            if (lastId && !validIds.has(String(lastId))) {
+              localStorage.removeItem('swamy_last_order');
+              localStorage.removeItem('swamy_last_order_data');
+            }
+          } catch {}
+          renderOrderListHTML(listEl, orders);
+        }
       }
     } catch (err) {
-      if (orders.length === 0) {
+      if (err && err.status === 401) {
+        authToken = null;
+        authUser = null;
+        localStorage.removeItem('swamy_token');
+        localStorage.removeItem('swamy_user');
+        clearLocalOrderCache();
+        updateLoginUI();
+      } else {
         renderApiErrorState(listEl, err.message || 'Could not load your orders.', 'renderMyOrders()');
         return;
+      }
+    }
+  } else {
+    // Guest session: validate cached guest orders against server and prune any deleted orders
+    const cached = getLocalOrderHistory();
+    if (cached.length > 0) {
+      const verified = [];
+      for (const o of cached.slice(0, 10)) {
+        const oid = o.id || o.orderId;
+        if (!oid) continue;
+        let qs = '';
+        if (o.address?.phone) qs = '?phone=' + encodeURIComponent(o.address.phone);
+        else if (o.address?.email) qs = '?email=' + encodeURIComponent(o.address.email);
+        try {
+          const data = await apiFetch('/orders/' + encodeURIComponent(oid) + qs);
+          if (data.success && data.order) verified.push(data.order);
+        } catch (e) {
+          if (e && (e.status === 404 || e.status === 403)) {
+            pruneLocalOrderById(oid);
+          } else {
+            verified.push(o);
+          }
+        }
+      }
+      orders = verified;
+      if (orders.length > 0) {
+        try { localStorage.setItem('swamy_order_history', JSON.stringify(orders)); } catch {}
+        renderOrderListHTML(listEl, orders);
+      } else {
+        clearLocalOrderCache();
       }
     }
   }
@@ -2026,6 +2099,7 @@ async function openOrderDetail(orderId) {
   const history = getLocalOrderHistory();
   const cachedMatch = history.find(o => String(o.id || o.orderId) === String(orderId)) || null;
   let order = null;
+  let serverNotFound = false;
   try {
     let qs = '';
     if (!authToken && cachedMatch?.address?.phone) {
@@ -2035,8 +2109,13 @@ async function openOrderDetail(orderId) {
     }
     const data = await apiFetch('/orders/' + orderId + qs);
     if (data.success) order = data.order;
-  } catch {}
-  if (!order) {
+  } catch (err) {
+    if (err && (err.status === 404 || err.status === 403)) {
+      serverNotFound = true;
+      pruneLocalOrderById(orderId);
+    }
+  }
+  if (!order && !serverNotFound) {
     order = cachedMatch;
     if (!order) {
       try {
@@ -2566,6 +2645,7 @@ function handleLoginClick() {
       authToken = null; authUser = null;
       localStorage.removeItem('swamy_token');
       localStorage.removeItem('swamy_user');
+      clearLocalOrderCache();
       showToast('Logged out successfully');
       updateLoginUI();
     }
@@ -2801,6 +2881,7 @@ async function submitChangePassword(e) {
     _showChangePwForm = false;
     localStorage.removeItem('swamy_token');
     localStorage.removeItem('swamy_user');
+    clearLocalOrderCache();
     updateLoginUI();
     renderAccount();
     showToast(res.message || 'Password updated! Please log in with your new password.');
