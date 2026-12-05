@@ -33,9 +33,32 @@ app.use(helmet({
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://unpkg.com", "https://cdn.jsdelivr.net"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "https://unpkg.com", "https://cdn.jsdelivr.net", "data:"],
-      imgSrc: ["'self'", "data:", "blob:", "https:"],
-      connectSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com", "https://lumberjack.razorpay.com", "https://nominatim.openstreetmap.org"],
+      imgSrc: [
+        "'self'",
+        "data:",
+        "blob:",
+        "https://images.pexels.com",
+        "https://images.unsplash.com",
+        "https://tile.openstreetmap.org",
+        "https://a.tile.openstreetmap.org",
+        "https://b.tile.openstreetmap.org",
+        "https://c.tile.openstreetmap.org",
+        "https://unpkg.com",
+        "https://checkout.razorpay.com",
+        "https://cdn.razorpay.com",
+      ],
+      connectSrc: [
+        "'self'",
+        "https://api.razorpay.com",
+        "https://checkout.razorpay.com",
+        "https://lumberjack.razorpay.com",
+        "https://lumberjack-cx.razorpay.com",
+        "https://nominatim.openstreetmap.org",
+      ],
       frameSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com"],
+      formAction: ["'self'", "https://formsubmit.co"],
+      workerSrc: ["'self'"],
+      manifestSrc: ["'self'"],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: process.env.NODE_ENV === 'production' ? [] : null,
     },
@@ -214,6 +237,12 @@ app.get('/api/config', (req, res) => {
 });
 
 // ─── Serve Frontend ───────────────────────────────────────────
+// Serve /sw.js with strict no-cache so browsers immediately receive SW updates
+app.get('/sw.js', (req, res) => {
+  res.set('Content-Type', 'application/javascript; charset=utf-8');
+  res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.sendFile(path.join(__dirname, '../frontend/sw.js'));
+});
 app.use('/assets', express.static(path.join(__dirname, '../frontend/assets'), { maxAge: '30d', immutable: true }));
 app.use(express.static(path.join(__dirname, '../frontend'), { maxAge: 0 }));
 
