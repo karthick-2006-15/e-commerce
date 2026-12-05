@@ -1,19 +1,22 @@
 // ============================================================
 // API CONFIG
 // ============================================================
-const API_BASE = window.location.origin + '/api';
+function resolveApiBase() {
+  const meta = document.querySelector('meta[name="api-base-url"]')?.content?.trim();
+  if (meta) return meta.replace(/\/+$/, '');
+  if (window.__SWAMY_API_BASE__) return String(window.__SWAMY_API_BASE__).replace(/\/+$/, '');
+  if (window.location.protocol === 'file:') return 'http://localhost:5000/api';
+  const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  if (isLocalHost && window.location.port && window.location.port !== '5000') {
+    return 'http://localhost:5000/api';
+  }
+  return window.location.origin + '/api';
+}
+const API_BASE = resolveApiBase();
 let RAZORPAY_KEY = '';
 apiFetch('/config').then(data => { if(data.success && data.razorpayKeyId) RAZORPAY_KEY = data.razorpayKeyId.trim(); }).catch(()=>{});
 
-const FALLBACK_CATEGORIES = [
-  { name:'Murukku',  image:'https://images.unsplash.com/photo-1631452180519-c014fe946bc7?w=400&q=80', count:18 },
-  { name:'Mixture',  image:'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=400&q=80', count:12 },
-  { name:'Sweets',   image:'https://images.unsplash.com/photo-1558618666-fcd25c85cd64?w=400&q=80',    count:22 },
-  { name:'Namkeen',  image:'https://images.unsplash.com/photo-1618160702438-9b02ab6515c9?w=400&q=80', count:15 },
-  { name:'Chips',    image:'https://images.unsplash.com/photo-1566478989037-eec170784d0b?w=400&q=80', count:10 },
-  { name:'Ladoo',    image:'assets/hero-sweets.webp', count:8  },
-];
-let CATEGORIES = [...FALLBACK_CATEGORIES];
+let CATEGORIES = [];
 
 
 
@@ -71,14 +74,32 @@ function handleImgFallback(img, iconClass = 'ph-popcorn') {
 // API HELPER
 // ============================================================
 async function apiFetch(path, options = {}) {
+  const timeoutMs = options.timeoutMs || 12000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
-  const res = await fetch(API_BASE + path, { ...options, headers });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.message || `HTTP ${res.status}`);
+  try {
+    const res = await fetch(API_BASE + path, { ...options, headers, signal: controller.signal });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const e = new Error(err.message || `HTTP ${res.status}`);
+      e.status = res.status;
+      e.data = err;
+      throw e;
+    }
+    return res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('Request timed out. Please check your connection and try again.');
+    }
+    if (err instanceof TypeError || /failed to fetch/i.test(String(err.message || ''))) {
+      throw new Error('Cannot connect to Swamy Bakery server right now. Please check your connection and try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 // ============================================================
@@ -87,6 +108,7 @@ async function apiFetch(path, options = {}) {
 let _currentPage = 'home';
 
 function navigate(page, opts = {}) {
+  closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
   // Push a history entry so swipe-back stays inside the app
   if (!opts.fromPopstate) {
     history.pushState({ page }, '', '#' + page);
@@ -114,6 +136,7 @@ function navigate(page, opts = {}) {
   if (page === 'account')  renderAccount();
   updateCartBadge();
   updateWishlistBadge();
+  if (typeof trackInstallEngagement === 'function') trackInstallEngagement(page);
 }
 
 function navigateToCategories() {
@@ -128,6 +151,8 @@ let _pendingSearchQuery = null;
 function handleHomeSearch(e) {
   if (e) e.preventDefault();
   const q = document.getElementById('homeSearchInput')?.value.trim() || '';
+  if (q) saveRecentSearch(q);
+  closeSmartSearchDropdown();
   _pendingSearchQuery = q;
   navigate('shop');
 }
@@ -162,9 +187,48 @@ window.addEventListener('popstate', function(e) {
 // ============================================================
 // HOME
 // ============================================================
+// ============================================================
+// SKELETON & ERROR STATE HELPERS
+// ============================================================
+function renderProductSkeletons(elId, count = 4) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.innerHTML = Array.from({ length: count }, () => `
+    <div class="skeleton-card" aria-hidden="true">
+      <div class="skeleton skeleton-img"></div>
+      <div class="skeleton-body">
+        <div class="skeleton skeleton-line" style="width:55%"></div>
+        <div class="skeleton skeleton-line" style="height:16px"></div>
+        <div class="skeleton skeleton-line" style="width:40%"></div>
+      </div>
+    </div>`).join('');
+}
+
+function renderCategorySkeletons(elId, count = 4) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.innerHTML = Array.from({ length: count }, () => `<div class="skeleton skeleton-cat" aria-hidden="true"></div>`).join('');
+}
+
+function renderApiErrorState(elOrId, message, retryFnCall) {
+  const el = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
+  if (!el) return;
+  el.innerHTML = `
+    <div class="api-error-card" role="alert">
+      <i class="ph ph-wifi-slash"></i>
+      <h3 style="font-size:1.05rem;margin-bottom:0.35rem">Something went wrong</h3>
+      <p>${safeSanitize(message)}</p>
+      <button type="button" class="btn-primary btn-sm" onclick="${retryFnCall}">Retry</button>
+    </div>`;
+}
+
 function renderHomeCategories() {
   const catEl = document.getElementById('homeCategories');
   if (!catEl) return;
+  if (!CATEGORIES.length) {
+    catEl.innerHTML = '<p style="color:var(--text2);padding:1rem 0">Categories will appear here shortly.</p>';
+    return;
+  }
   catEl.innerHTML = CATEGORIES.map(c =>
     `<div class="category-card" onclick="filterByCategory('${safeSanitize(c.name)}')">
       ${c.image
@@ -197,18 +261,11 @@ function renderRecentlyViewed() {
 
 async function initHome() {
   initHeroCarousel();
-  try {
-    const res = await fetch(`${API_BASE}/categories`);
-    const data = await res.json();
-    if (data.categories && data.categories.length) {
-      CATEGORIES = data.categories.map(c => ({
-        name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>',
-        count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length || 0
-      }));
-    }
-  } catch {}
-
-  renderHomeCategories();
+  renderCategorySkeletons('homeCategories', 4);
+  renderProductSkeletons('featuredProducts', 4);
+  renderProductSkeletons('popularSnacksProducts', 2);
+  renderProductSkeletons('specialOffersProducts', 2);
+  renderProductSkeletons('newArrivalsProducts', 2);
 
   const revEl = document.getElementById('homeReviews');
   if (revEl) {
@@ -227,31 +284,58 @@ async function initHome() {
     }
   }
 
-  // Fetch live products from MongoDB
-  try {
-    const data = await apiFetch('/products');
-    if (data.success && data.products && data.products.length) {
-      allProducts = data.products;
-      CATEGORIES = CATEGORIES.map(c => ({
-        ...c,
-        count: allProducts.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length
+  const [catRes, prodRes] = await Promise.allSettled([
+    apiFetch('/categories'),
+    apiFetch('/products'),
+  ]);
+
+  if (prodRes.status === 'fulfilled' && prodRes.value?.success) {
+    const prods = prodRes.value.products || [];
+    allProducts = prods;
+
+    if (catRes.status === 'fulfilled' && catRes.value?.categories?.length) {
+      CATEGORIES = catRes.value.categories.map(c => ({
+        name: c.name,
+        image: c.image || '',
+        emoji: c.emoji || '<i class="ph ph-package"></i>',
+        count: prods.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length,
       }));
-      renderHomeCategories();
-      renderProductGrid('featuredProducts', data.products.slice(0, 8));
-
-      const offers = data.products.filter(p => p.oldPrice && p.oldPrice > p.price);
-      renderProductGrid('specialOffersProducts', (offers.length ? offers : data.products).slice(0, 4));
-
-      const popular = [...data.products].sort((a, b) => (b.reviews || 0) - (a.reviews || 0) || (b.rating || 0) - (a.rating || 0));
-      renderProductGrid('popularSnacksProducts', popular.slice(0, 4));
-
-      const newest = [...data.products].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-      renderProductGrid('newArrivalsProducts', newest.slice(0, 4));
-
-      renderRecentlyViewed();
+    } else {
+      const uniqueCats = [...new Set(prods.map(p => p.category).filter(Boolean))];
+      CATEGORIES = uniqueCats.map(name => {
+        const sample = prods.find(p => p.category === name);
+        return {
+          name,
+          image: sample?.image || '',
+          emoji: '<i class="ph ph-package"></i>',
+          count: prods.filter(p => p.category === name).length,
+        };
+      });
     }
-  } catch (err) {
-    console.error('Backend fetch failed/timeout', err);
+    renderHomeCategories();
+
+    renderProductGrid('featuredProducts', prods.slice(0, 8));
+    const offers = prods.filter(p => p.oldPrice && p.oldPrice > p.price);
+    renderProductGrid('specialOffersProducts', (offers.length ? offers : prods).slice(0, 4));
+    const popular = [...prods].sort((a, b) => (b.reviews || 0) - (a.reviews || 0) || (b.rating || 0) - (a.rating || 0));
+    renderProductGrid('popularSnacksProducts', popular.slice(0, 4));
+    const newest = [...prods].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    renderProductGrid('newArrivalsProducts', newest.slice(0, 4));
+    renderRecentlyViewed();
+    renderPopularSearchChips();
+  } else {
+    const errMsg = prodRes.status === 'rejected' ? prodRes.reason?.message : 'Unable to load products right now.';
+    renderApiErrorState('featuredProducts', errMsg || 'Unable to load products right now.', 'initHome()');
+    ['popularSnacksProducts', 'specialOffersProducts', 'newArrivalsProducts'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '<p style="color:var(--text2);padding:1rem;grid-column:1/-1">Products unavailable. Please retry above.</p>';
+    });
+    if (catRes.status === 'fulfilled' && catRes.value?.categories?.length) {
+      CATEGORIES = catRes.value.categories.map(c => ({ name: c.name, image: c.image || '', count: 0 }));
+      renderHomeCategories();
+    } else {
+      renderApiErrorState('homeCategories', 'Could not load categories.', 'initHome()');
+    }
   }
 
   loadActiveCouponBanner();
@@ -277,51 +361,77 @@ function getProductPricePerKg(p) {
   return p.pricePerKg || p.price || 0;
 }
 
-// Track selected weight per product card
-const cardSelectedWeight = {};
+const VALID_WEIGHT_GRAMS = new Set(WEIGHT_OPTIONS.map(w => w.grams));
 
-function selectCardWeight(pid, grams, btn) {
-  cardSelectedWeight[String(pid)] = grams;
-  const card = document.getElementById('card-' + pid);
-  if (card) {
-    card.querySelectorAll('.weight-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-  }
-  const p = findProduct(pid);
-  if (!p) return;
-  const pricePerKg = getProductPricePerKg(p);
-  const newPrice = getPriceByWeight(pricePerKg, grams);
-  const priceEl = document.getElementById('card-price-' + pid);
-  if (priceEl) priceEl.textContent = '₹' + newPrice;
-  if (p.oldPrice) {
-    const oldPriceEl = document.getElementById('card-oldprice-' + pid);
-    if (oldPriceEl) {
-      const oldPrice = getPriceByWeight(p.oldPrice, grams);
-      oldPriceEl.textContent = '₹' + oldPrice;
-      const offEl = document.getElementById('card-off-' + pid);
-      if (offEl) { offEl.textContent = Math.round((1 - newPrice / oldPrice) * 100) + '% OFF'; }
-      const savEl = document.getElementById('card-savings-' + pid);
+function normalizeWeightGrams(grams) {
+  const n = Number(grams);
+  return VALID_WEIGHT_GRAMS.has(n) ? n : WEIGHT_OPTIONS[0].grams;
+}
+
+// Per-product selected weight state (keyed by product ID; defaults to 250g)
+const selectedProductWeight = {};
+
+function getSelectedProductWeight(pid) {
+  return normalizeWeightGrams(selectedProductWeight[String(pid)]);
+}
+
+function syncProductCardUI(pid, grams) {
+  const key = String(pid);
+  const validGrams = normalizeWeightGrams(grams);
+  const p = findProduct(key);
+  const cards = document.querySelectorAll(`.product-card[data-product-id="${CSS.escape(key)}"]`);
+
+  cards.forEach(card => {
+    const buttons = card.querySelectorAll('.weight-btn');
+    buttons.forEach(b => {
+      const isMatch = Number(b.dataset.grams) === validGrams;
+      b.classList.toggle('active', isMatch);
+      b.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+
+    if (!p) return;
+    const pricePerKg = getProductPricePerKg(p);
+    const newPrice = getPriceByWeight(pricePerKg, validGrams);
+    const priceEl = card.querySelector('.js-card-price');
+    if (priceEl) priceEl.textContent = '₹' + newPrice;
+
+    const oldPriceEl = card.querySelector('.js-card-oldprice');
+    const offEl = card.querySelector('.js-card-off');
+    const savEl = card.querySelector('.js-card-savings');
+
+    if (p.oldPrice && p.oldPrice > pricePerKg) {
+      const oldPrice = getPriceByWeight(p.oldPrice, validGrams);
+      const off = oldPrice > newPrice ? Math.round((1 - newPrice / oldPrice) * 100) : 0;
+      const diff = Math.max(0, Math.round(oldPrice - newPrice));
+      if (oldPriceEl) oldPriceEl.textContent = '₹' + oldPrice;
+      if (offEl) offEl.textContent = off > 0 ? off + '% OFF' : '';
       if (savEl) {
-        const diff = Math.round(oldPrice - newPrice);
         savEl.textContent = diff > 0 ? 'Save ₹' + diff : '';
         savEl.style.display = diff > 0 ? 'inline-block' : 'none';
       }
     }
-  }
+  });
+}
+
+function selectCardWeight(pid, grams) {
+  const key = String(pid);
+  const validGrams = normalizeWeightGrams(grams);
+  selectedProductWeight[key] = validGrams;
+  syncProductCardUI(key, validGrams);
 }
 
 function addToCartWithWeight(pid, qty = 1) {
-  const grams = cardSelectedWeight[String(pid)] || WEIGHT_OPTIONS[0].grams;
+  const grams = getSelectedProductWeight(pid);
   addToCart(pid, qty, grams);
 }
 
 function productCard(p) {
-  const pid = getProductId(p);
-  const wishlisted = wishlist.includes(String(pid));
+  const pid = String(getProductId(p));
+  const wishlisted = wishlist.includes(pid);
   const pricePerKg = getProductPricePerKg(p);
-  const defaultGrams = WEIGHT_OPTIONS[0].grams; // 250g
-  const displayPrice = getPriceByWeight(pricePerKg, defaultGrams);
-  const displayOldPrice = p.oldPrice && p.oldPrice > pricePerKg ? getPriceByWeight(p.oldPrice, defaultGrams) : 0;
+  const selectedGrams = getSelectedProductWeight(pid);
+  const displayPrice = getPriceByWeight(pricePerKg, selectedGrams);
+  const displayOldPrice = p.oldPrice && p.oldPrice > pricePerKg ? getPriceByWeight(p.oldPrice, selectedGrams) : 0;
   const off = displayOldPrice > displayPrice ? Math.round((1 - displayPrice / displayOldPrice) * 100) : 0;
   const savings = off > 0 ? Math.round(displayOldPrice - displayPrice) : 0;
 
@@ -337,14 +447,14 @@ function productCard(p) {
   const topBadge = p.badge ? safeSanitize(p.badge) : (off > 0 ? `${off}% OFF` : '');
 
   return `
-  <div class="product-card" id="card-${pid}">
+  <div class="product-card" data-product-id="${pid}">
     <div class="product-card-img" onclick="openProduct('${pid}')">
       ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
       ${p.image
         ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
         : `<div class="img-fallback"><i class="ph ph-popcorn"></i></div>`}
       <div class="product-card-img-overlay"></div>
-      <button class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
+      <button type="button" class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
         <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg>
       </button>
     </div>
@@ -359,23 +469,25 @@ function productCard(p) {
         <span class="product-stock-tag ${stockClass}">${stockLabel}</span>
       </div>
       <div class="product-name" onclick="openProduct('${pid}')">${safeSanitize(p.name)}</div>
-      <div class="weight-selector">
-        ${WEIGHT_OPTIONS.map(w =>
-          '<button class="weight-btn ' + (w.grams === defaultGrams ? 'active' : '') + '"'
-          + ' onclick="event.stopPropagation();selectCardWeight(\''+ pid +'\','+ w.grams +',this)"'
-          + ' data-grams="' + w.grams + '">' + w.label + '</button>'
-        ).join('')}
+      <div class="weight-selector" role="group" aria-label="Select weight for ${safeSanitize(p.name)}">
+        ${WEIGHT_OPTIONS.map(w => {
+          const isSel = w.grams === selectedGrams;
+          return '<button type="button" class="weight-btn' + (isSel ? ' active' : '') + '"'
+            + ' aria-pressed="' + (isSel ? 'true' : 'false') + '"'
+            + ' onclick="event.stopPropagation();selectCardWeight(\'' + pid + '\',' + w.grams + ')"'
+            + ' data-grams="' + w.grams + '">' + w.label + '</button>';
+        }).join('')}
       </div>
       <div class="product-footer">
         <div class="product-price-wrap">
           <div class="product-price-line">
-            <span class="product-price" id="card-price-${pid}">₹${displayPrice}</span>
-            ${displayOldPrice > displayPrice ? `<span class="product-price-old" id="card-oldprice-${pid}">₹${displayOldPrice}</span>` : ''}
-            ${off > 0 ? `<span class="product-discount-pill" id="card-off-${pid}">${off}% OFF</span>` : ''}
+            <span class="product-price js-card-price">₹${displayPrice}</span>
+            ${displayOldPrice > displayPrice ? `<span class="product-price-old js-card-oldprice">₹${displayOldPrice}</span>` : ''}
+            ${off > 0 ? `<span class="product-discount-pill js-card-off">${off}% OFF</span>` : ''}
           </div>
-          ${savings > 0 ? `<div class="product-savings" id="card-savings-${pid}">Save ₹${savings}</div>` : ''}
+          ${savings > 0 ? `<div class="product-savings js-card-savings">Save ₹${savings}</div>` : ''}
         </div>
-        <button class="add-cart-btn" ${outOfStock ? 'disabled' : ''} onclick="event.stopPropagation();addToCartWithWeight('${pid}')">${outOfStock ? 'Sold Out' : '+ Add'}</button>
+        <button type="button" class="add-cart-btn js-card-add-btn" ${outOfStock ? 'disabled' : ''} onclick="event.stopPropagation();addToCartWithWeight('${pid}')">${outOfStock ? 'Sold Out' : '+ Add'}</button>
       </div>
     </div>
   </div>`;
@@ -394,55 +506,64 @@ function renderProductGrid(elId, list) {
 let _pendingCategoryFilter = null;
 
 async function renderShop() {
-  try {
-    const res = await fetch(`${API_BASE}/categories`);
-    const data = await res.json();
-    if (data.categories && data.categories.length) {
-      CATEGORIES = data.categories.map(c => ({ name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>', count: 0 }));
-    }
-  } catch {}
+  renderProductSkeletons('shopProducts', 6);
+  const countEl = document.getElementById('shopCount');
+  if (countEl) countEl.textContent = 'Loading snacks...';
 
-  const chipsEl = document.getElementById('shopCategoryChips');
-  if (chipsEl) {
-    const activeCat = _pendingCategoryFilter || 'All';
-    const catNames = ['All', ...CATEGORIES.map(c => c.name)];
-    chipsEl.innerHTML = catNames.map(name =>
-      `<button class="chip ${activeCat.toLowerCase() === name.toLowerCase() ? 'active' : ''}" onclick="setCategoryFilter('${safeSanitize(name)}', this)">${safeSanitize(name)}</button>`
-    ).join('');
+  const [catRes, prodRes] = await Promise.allSettled([
+    apiFetch('/categories'),
+    apiFetch('/products'),
+  ]);
+
+  if (catRes.status === 'fulfilled' && catRes.value?.categories?.length) {
+    CATEGORIES = catRes.value.categories.map(c => ({
+      name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>', count: 0
+    }));
   }
 
-  const catFiltersEl = document.getElementById('categoryFilters');
-  if (catFiltersEl) {
-    catFiltersEl.innerHTML = CATEGORIES.map(c =>
-      `<div class="filter-option">
-        <input type="checkbox" id="cat_${c.name}" ${(!_pendingCategoryFilter || _pendingCategoryFilter === c.name) ? 'checked' : ''} onchange="applyFilters()"/>
-        <label for="cat_${c.name}">${c.name}</label>
-      </div>`).join('');
-  }
-
-  try {
-    const data = await apiFetch('/products');
-    if (data.success && data.products) {
-      allProducts = data.products;
-      if (_pendingCategoryFilter) {
-        const target = _pendingCategoryFilter.toLowerCase();
-        shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
-        _pendingCategoryFilter = null;
-      } else if (_pendingSearchQuery !== null) {
-        const q = _pendingSearchQuery.toLowerCase();
-        const shopSearch = document.querySelector('#page-shop input[type="search"], #page-shop input[placeholder*="Search"]');
-        if (shopSearch) shopSearch.value = _pendingSearchQuery;
-        shopProductsFiltered = q
-          ? allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
-          : [...data.products];
-        _pendingSearchQuery = null;
-      } else {
-        shopProductsFiltered = [...data.products];
-      }
-      renderShopGrid();
+  if (prodRes.status === 'fulfilled' && prodRes.value?.success) {
+    const data = prodRes.value;
+    allProducts = data.products || [];
+    if (!CATEGORIES.length && allProducts.length) {
+      CATEGORIES = [...new Set(allProducts.map(p => p.category).filter(Boolean))].map(name => ({ name, image: '', count: 0 }));
     }
-  } catch (err) {
-    console.error('Backend fetch failed in shop', err);
+    const chipsEl = document.getElementById('shopCategoryChips');
+    if (chipsEl) {
+      const activeCat = _pendingCategoryFilter || 'All';
+      const catNames = ['All', ...CATEGORIES.map(c => c.name)];
+      chipsEl.innerHTML = catNames.map(name =>
+        `<button class="chip ${activeCat.toLowerCase() === name.toLowerCase() ? 'active' : ''}" onclick="setCategoryFilter('${safeSanitize(name)}', this)">${safeSanitize(name)}</button>`
+      ).join('');
+    }
+    const catFiltersEl = document.getElementById('categoryFilters');
+    if (catFiltersEl) {
+      catFiltersEl.innerHTML = CATEGORIES.map(c =>
+        `<div class="filter-option">
+          <input type="checkbox" id="cat_${c.name}" ${(!_pendingCategoryFilter || _pendingCategoryFilter === c.name) ? 'checked' : ''} onchange="applyFilters()"/>
+          <label for="cat_${c.name}">${c.name}</label>
+        </div>`).join('');
+    }
+
+    if (_pendingCategoryFilter) {
+      const target = _pendingCategoryFilter.toLowerCase();
+      shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
+      _pendingCategoryFilter = null;
+    } else if (_pendingSearchQuery !== null) {
+      const q = _pendingSearchQuery.toLowerCase();
+      const shopSearch = document.querySelector('#page-shop input[type="search"], #page-shop input[placeholder*="Search"]');
+      if (shopSearch) shopSearch.value = _pendingSearchQuery;
+      shopProductsFiltered = q
+        ? allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
+        : [...allProducts];
+      _pendingSearchQuery = null;
+    } else {
+      shopProductsFiltered = [...allProducts];
+    }
+    renderShopGrid();
+  } else {
+    const msg = prodRes.status === 'rejected' ? prodRes.reason?.message : 'Unable to load shop items.';
+    renderApiErrorState('shopProducts', msg || 'Unable to load shop items. Please try again.', 'renderShop()');
+    if (countEl) countEl.textContent = 'Unavailable';
   }
 }
 
@@ -511,8 +632,9 @@ function filterByCategory(cat) {
 // PRODUCT DETAIL
 // ============================================================
 async function openProduct(pid, opts = {}) {
+  closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
   currentQty = 1;
-  currentDetailWeight = 250;
+  currentDetailWeight = getSelectedProductWeight(pid);
   let p = allProducts.find(x => String(x._id || x.id) === String(pid));
   if (!p) {
     try {
@@ -520,7 +642,11 @@ async function openProduct(pid, opts = {}) {
       if (data.success) p = data.product;
     } catch {}
   }
-  if (!p) return;
+  if (!p) {
+    showToast('Product not found or unavailable.');
+    navigate('shop');
+    return;
+  }
   currentProduct = p;
   
   // Track recently viewed
@@ -591,9 +717,12 @@ async function openProduct(pid, opts = {}) {
   renderPdpPricing();
   
   const wOpts = document.getElementById('pdpWeightOptions');
-  wOpts.innerHTML = WEIGHT_OPTIONS.map(w => 
-    `<button class="weight-btn ${w.grams === 250 ? 'active' : ''}" onclick="selectPdpWeight(${w.grams}, this)">${w.label}</button>`
-  ).join('');
+  wOpts.setAttribute('role', 'group');
+  wOpts.setAttribute('aria-label', 'Select product weight');
+  wOpts.innerHTML = WEIGHT_OPTIONS.map(w => {
+    const isSel = w.grams === currentDetailWeight;
+    return `<button type="button" class="weight-btn${isSel ? ' active' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" data-grams="${w.grams}" onclick="selectPdpWeight(${w.grams})">${w.label}</button>`;
+  }).join('');
 
   // Qty
   document.getElementById('pdpQtyDisplay').textContent = '1';
@@ -673,10 +802,19 @@ function updatePdpQty(delta) {
   renderPdpPricing();
 }
 
-function selectPdpWeight(grams, btn) {
-  currentDetailWeight = grams;
-  document.querySelectorAll('#pdpWeightOptions .weight-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
+function selectPdpWeight(grams) {
+  const validGrams = normalizeWeightGrams(grams);
+  currentDetailWeight = validGrams;
+  if (currentProduct) {
+    const pid = String(getProductId(currentProduct));
+    selectedProductWeight[pid] = validGrams;
+    syncProductCardUI(pid, validGrams);
+  }
+  document.querySelectorAll('#pdpWeightOptions .weight-btn').forEach(b => {
+    const isMatch = Number(b.dataset.grams) === validGrams;
+    b.classList.toggle('active', isMatch);
+    b.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+  });
   renderPdpPricing();
 }
 
@@ -755,20 +893,22 @@ function findProduct(pid) {
 }
 
 function addToCart(pid, qty = 1, weightGrams = 250) {
+  const validWeight = normalizeWeightGrams(weightGrams);
   const p = findProduct(pid);
   if (p && p.stock !== undefined && p.stock <= 0) {
     showToast('Sorry, this item is currently out of stock');
     return;
   }
   const pricePerKg = p ? getProductPricePerKg(p) : 0;
-  const computedPrice = getPriceByWeight(pricePerKg, weightGrams);
-  const key = String(pid) + '_' + weightGrams;
+  const computedPrice = getPriceByWeight(pricePerKg, validWeight);
+  const key = String(pid) + '_' + validWeight;
   const maxAllowed = p && p.stock !== undefined ? Math.min(10, p.stock) : 10;
   const existing = cart.find(c => c.key === key);
   if (existing) existing.qty = Math.min(maxAllowed, existing.qty + qty);
-  else cart.push({ key, id: String(pid), weight: weightGrams, price: computedPrice, qty: Math.min(maxAllowed, qty) });
+  else cart.push({ key, id: String(pid), weight: validWeight, price: computedPrice, qty: Math.min(maxAllowed, qty) });
   saveCart();
-  showToast('Added to cart! <i class="ph ph-shopping-cart"></i>');
+  const wLabel = validWeight >= 1000 ? (validWeight / 1000) + 'kg' : validWeight + 'g';
+  showToast(`Added (${wLabel}) to cart! <i class="ph ph-shopping-cart"></i>`);
 }
 
 function removeFromCart(keyOrId) {
@@ -969,50 +1109,74 @@ function saveAddressToLocal(addr) {
 }
 
 function applySavedAddress(idx) {
-  const addr = getSavedAddresses()[idx];
+  const addr = getAllSavedAddresses()[idx];
   if (!addr) return;
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
-  setVal('ch-fname', addr.firstName);
-  setVal('ch-lname', addr.lastName);
+  const fName = addr.firstName || (addr.name ? addr.name.split(' ')[0] : '');
+  const lName = addr.lastName || (addr.name ? addr.name.split(' ').slice(1).join(' ') : '');
+  const line1 = addr.line1 || [addr.house, addr.street].filter(Boolean).join(', ');
+  const line2 = addr.line2 || [addr.area, addr.landmark].filter(Boolean).join(', ');
+  setVal('ch-fname', fName);
+  setVal('ch-lname', lName);
   setVal('ch-phone', addr.phone);
-  setVal('ch-email', addr.email);
-  setVal('ch-addr1', addr.line1);
-  setVal('ch-addr2', addr.line2);
+  setVal('ch-email', addr.email || authUser?.email || '');
+  setVal('ch-addr1', line1);
+  setVal('ch-addr2', line2);
   setVal('ch-city', addr.city);
   setVal('ch-pin', addr.pincode);
-  setVal('ch-state', addr.state);
+  setVal('ch-state', addr.state || 'Tamil Nadu');
+  if (addr.pincode && /^\d{6}$/.test(addr.pincode)) {
+    checkCheckoutPincodeServiceability(addr.pincode);
+  }
   showToast('Saved address filled!');
 }
 
 function renderCheckout() {
   if (cart.length === 0) { navigate('shop'); return; }
   const { subtotal, delivery, discount, total } = getCartTotals();
-  const savedAddrs = getSavedAddresses();
+  const savedAddrs = getAllSavedAddresses();
+  const sel = getSelectedDeliveryAddress();
+  const defFirstName = sel?.name ? sel.name.split(' ')[0] : (authUser?.name?.split(' ')[0] || '');
+  const defLastName  = sel?.name ? sel.name.split(' ').slice(1).join(' ') : (authUser?.name?.split(' ').slice(1).join(' ') || '');
+  const defPhone     = sel?.phone || authUser?.phone || '';
+  const defEmail     = sel?.email || authUser?.email || '';
+  const defLine1     = sel?.line1 || [sel?.house, sel?.street].filter(Boolean).join(', ') || '';
+  const defLine2     = sel?.line2 || [sel?.area, sel?.landmark].filter(Boolean).join(', ') || '';
+  const defCity      = sel?.city || '';
+  const defPin       = sel?.pincode || '';
+  const defState     = sel?.state || 'Tamil Nadu';
+
   document.getElementById('checkoutLayout').innerHTML = `
     <div>
       <div class="form-card">
-        <h3>Delivery Address</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:1rem;padding-bottom:0.75rem;border-bottom:1px solid var(--cream2)">
+          <h3 style="margin:0;padding:0;border:none">Delivery Address</h3>
+          <button type="button" class="btn-outline btn-sm" onclick="openLocationModal('manual')"><i class="ph ph-map-pin"></i> Pick on Map / GPS</button>
+        </div>
         ${savedAddrs.length ? `
           <div style="margin-bottom:1rem">
             <label style="font-size:0.78rem;font-weight:700;color:var(--text2);display:block;margin-bottom:6px">Saved Addresses</label>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
-              ${savedAddrs.map((a, i) => `<button type="button" class="btn-outline btn-sm" onclick="applySavedAddress(${i})">${safeSanitize(a.firstName)} · ${safeSanitize(a.pincode)}</button>`).join('')}
+              ${savedAddrs.map((a, i) => `<button type="button" class="btn-outline btn-sm" onclick="applySavedAddress(${i})">${safeSanitize(a.name || a.firstName || 'Saved')} · ${safeSanitize(a.pincode || '')}</button>`).join('')}
             </div>
           </div>` : ''}
         <div class="form-row">
-          <div class="form-group"><label>First Name *</label><input type="text" id="ch-fname" placeholder="Ramu" value="${safeSanitize(authUser?.name?.split(' ')[0]||'')}"/></div>
-          <div class="form-group"><label>Last Name</label><input type="text" id="ch-lname" placeholder="Swamy" value="${safeSanitize(authUser?.name?.split(' ').slice(1).join(' ')||'')}"/></div>
+          <div class="form-group"><label>First Name *</label><input type="text" id="ch-fname" placeholder="Ramu" value="${safeSanitize(defFirstName)}"/></div>
+          <div class="form-group"><label>Last Name</label><input type="text" id="ch-lname" placeholder="Swamy" value="${safeSanitize(defLastName)}"/></div>
         </div>
-        <div class="form-group"><label>Phone *</label><input type="tel" id="ch-phone" placeholder="9876543210" maxlength="10" value="${safeSanitize(authUser?.phone||'')}"/></div>
-        <div class="form-group"><label>Email *</label><input type="email" id="ch-email" placeholder="you@email.com" value="${safeSanitize(authUser?.email||'')}"/></div>
-        <div class="form-group"><label>Address Line 1 *</label><input type="text" id="ch-addr1" placeholder="House/Flat no., Street name"/></div>
-        <div class="form-group"><label>Address Line 2</label><input type="text" id="ch-addr2" placeholder="Area, Landmark (optional)"/></div>
+        <div class="form-group"><label>Phone *</label><input type="tel" id="ch-phone" placeholder="9876543210" maxlength="10" inputmode="numeric" value="${safeSanitize(defPhone)}"/></div>
+        <div class="form-group"><label>Email *</label><input type="email" id="ch-email" placeholder="you@email.com" value="${safeSanitize(defEmail)}"/></div>
+        <div class="form-group"><label>Address Line 1 *</label><input type="text" id="ch-addr1" placeholder="House/Flat no., Street name" value="${safeSanitize(defLine1)}"/></div>
+        <div class="form-group"><label>Address Line 2</label><input type="text" id="ch-addr2" placeholder="Area, Landmark (optional)" value="${safeSanitize(defLine2)}"/></div>
         <div class="form-row">
-          <div class="form-group"><label>City</label><input type="text" id="ch-city" value="Chennai"/></div>
-          <div class="form-group"><label>Pincode *</label><input type="text" id="ch-pin" placeholder="600001" maxlength="6" inputmode="numeric"/></div>
+          <div class="form-group"><label>City *</label><input type="text" id="ch-city" placeholder="Chennai" value="${safeSanitize(defCity)}"/></div>
+          <div class="form-group"><label>Pincode *</label><input type="text" id="ch-pin" placeholder="600001" maxlength="6" inputmode="numeric" value="${safeSanitize(defPin)}" oninput="checkCheckoutPincodeServiceability(this.value)"/></div>
         </div>
+        <div id="checkoutPinServiceStatus" class="loc-pin-service-status" style="display:none"></div>
         <div class="form-group"><label>State</label>
-          <select id="ch-state"><option>Tamil Nadu</option><option>Karnataka</option><option>Andhra Pradesh</option><option>Kerala</option></select>
+          <select id="ch-state">
+            ${['Tamil Nadu','Kerala','Karnataka','Andhra Pradesh','Telangana','Puducherry','Maharashtra','Delhi','Gujarat','West Bengal','Rajasthan','Uttar Pradesh','Other'].map(st => `<option ${defState === st ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:0.85rem;color:var(--text2);cursor:pointer">
           <input type="checkbox" id="ch-save-addr" checked style="accent-color:var(--color-cta)"/> Save address for faster checkout
@@ -1022,17 +1186,16 @@ function renderCheckout() {
       <div class="form-card">
         <h3>Payment Method</h3>
         <div class="payment-options">
-          <label class="payment-option selected" onclick="selectPayMethod('online', this)">
-            <input type="radio" name="pay" value="online" checked/>
+          <div class="payment-option selected" style="cursor:default">
+            <input type="radio" name="pay" value="online" checked readonly/>
             <div class="payment-icon"><i class="ph ph-credit-card"></i></div>
-            <div><div class="payment-label">UPI / Online Payment</div><div class="payment-sub">GPay, PhonePe, Card — via Razorpay</div></div>
-          </label>
-          <label class="payment-option" onclick="selectPayMethod('cod', this)">
-            <input type="radio" name="pay" value="cod"/>
-            <div class="payment-icon"><i class="ph ph-money"></i></div>
-            <div><div class="payment-label">Cash on Delivery (COD)</div><div class="payment-sub">Pay when your snacks arrive</div></div>
-          </label>
+            <div>
+              <div class="payment-label">UPI / Cards / NetBanking (Razorpay)</div>
+              <div class="payment-sub">100% secure online payment · Instant order confirmation</div>
+            </div>
+          </div>
         </div>
+        <div id="checkoutErrorBox" style="display:none;margin-top:1rem;padding:0.85rem 1rem;border-radius:var(--r);background:rgba(201,42,42,0.08);border:1px solid rgba(201,42,42,0.28);color:#C92A2A;font-size:0.85rem"></div>
       </div>
     </div>
     <div class="cart-summary" style="position:sticky;top:80px">
@@ -1071,26 +1234,71 @@ function renderCheckout() {
         </div>
       </div>
     </div>`;
+  if (defPin && /^\d{6}$/.test(defPin)) {
+    checkCheckoutPincodeServiceability(defPin);
+  }
 }
 
-function selectSlot(el, slot) {
-  document.querySelectorAll('.slot-option').forEach(s => s.classList.remove('selected'));
-  el.classList.add('selected');
-  selectedSlot = slot;
+let _checkoutInFlight = false;
+
+function showCheckoutError(msg, showReconcile = false) {
+  const box = document.getElementById('checkoutErrorBox');
+  if (!box) return;
+  if (!msg) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'block';
+  box.innerHTML = `<div>${safeSanitize(msg)}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:0.6rem">${showReconcile ? `<button type="button" class="btn-outline btn-sm" onclick="reconcileAndCompleteCheckout()">Verify &amp; Check Payment Status</button>` : `<button type="button" class="btn-outline btn-sm" onclick="placeOrder()">Retry</button>`}</div>`;
 }
 
-let _selectedPayMethod = 'online';
-function selectPayMethod(method, el) {
-  _selectedPayMethod = method;
-  document.querySelectorAll('.payment-option').forEach(o => o.classList.remove('selected'));
-  if (el) el.classList.add('selected');
+function finalizeConfirmedOrder(placedOrder) {
+  const savedId = placedOrder.id || placedOrder.orderId || '';
+  if (savedId) {
+    localStorage.setItem('swamy_last_order', String(savedId));
+    localStorage.setItem('swamy_last_order_data', JSON.stringify(placedOrder));
+    addToLocalOrderHistory(placedOrder);
+  }
+  localStorage.removeItem('swamy_pending_checkout');
+  cart = [];
+  appliedCoupon = null;
+  saveCart();
+  _checkoutInFlight = false;
+  navigate('order-success');
+  setTimeout(() => renderOrderSuccess(placedOrder), 100);
+}
+
+async function reconcileAndCompleteCheckout() {
+  let pending = null;
+  try { pending = JSON.parse(localStorage.getItem('swamy_pending_checkout') || 'null'); } catch {}
+  const idem = pending?.idempotencyKey || localStorage.getItem('swamy_checkout_idem');
+  if (!pending?.sessionId && !pending?.razorpayOrderId && !idem) return false;
+  try {
+    const rec = await apiFetch('/payments/reconcile-session', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId: pending?.sessionId,
+        razorpayOrderId: pending?.razorpayOrderId,
+        idempotencyKey: idem
+      })
+    });
+    if (rec.success && rec.alreadyConfirmed && rec.order) {
+      showToast('Payment verified! Completing your order...');
+      finalizeConfirmedOrder(rec.order);
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 async function placeOrder() {
+  if (_checkoutInFlight) return;
+  showCheckoutError('');
   const addr = {
     firstName: document.getElementById('ch-fname')?.value.trim(),
     lastName:  document.getElementById('ch-lname')?.value.trim(),
-    phone:     document.getElementById('ch-phone')?.value.trim(),
+    phone:     document.getElementById('ch-phone')?.value.replace(/\D/g, '').slice(-10),
     email:     document.getElementById('ch-email')?.value.trim(),
     line1:     document.getElementById('ch-addr1')?.value.trim(),
     line2:     document.getElementById('ch-addr2')?.value.trim(),
@@ -1098,52 +1306,71 @@ async function placeOrder() {
     pincode:   document.getElementById('ch-pin')?.value.trim(),
     state:     document.getElementById('ch-state')?.value,
   };
-  if (!addr.firstName)                          { showToast('Please enter your first name'); return; }
-  if (!addr.phone || !/^\d{10}$/.test(addr.phone)) { showToast('Please enter a valid 10-digit phone'); return; }
-  if (!addr.email || !addr.email.includes('@')) { showToast('Please enter a valid email'); return; }
-  if (!addr.line1)                              { showToast('Please enter your delivery address'); return; }
+  if (!addr.firstName)                              { showToast('Please enter your first name'); return; }
+  if (!addr.phone || !/^\d{10}$/.test(addr.phone))  { showToast('Please enter a valid 10-digit phone'); return; }
+  if (!addr.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.email)) { showToast('Please enter a valid email'); return; }
+  if (!addr.line1)                                  { showToast('Please enter your delivery address'); return; }
+  if (!addr.city)                                   { showToast('Please enter your city'); return; }
   if (!addr.pincode || !/^\d{6}$/.test(addr.pincode)) { showToast('Please enter a valid 6-digit pincode'); return; }
   if (document.getElementById('ch-save-addr')?.checked) saveAddressToLocal(addr);
   const { total } = getCartTotals();
-  if (_selectedPayMethod === 'cod') {
-    await submitOrder(addr, 'cod');
-    return;
-  }
-  openRazorpay(total, addr);
+  await openRazorpay(total, addr);
 }
 
 async function openRazorpay(amount, addr) {
+  if (_checkoutInFlight) return;
+  _checkoutInFlight = true;
   const btn = document.getElementById('placeOrderBtn');
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Processing...'; }
+  const resetBtn = (labelAmount) => {
+    _checkoutInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + labelAmount; }
+  };
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Initializing Payment...'; }
 
   try {
+    // Reconcile any interrupted previous Razorpay session first so customer is never charged twice
+    if (await reconcileAndCompleteCheckout()) return;
+
     const { total } = getCartTotals();
+    if (typeof Razorpay === 'undefined') {
+      throw new Error('Payment gateway failed to load. Please refresh and try again.');
+    }
+
+    const idempotencyKey = getCheckoutIdempotencyKey();
     const orderData = {
       items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
       address: addr,
       deliverySlot: selectedSlot,
       couponCode: appliedCoupon ? appliedCoupon.code : null,
-      idempotencyKey: getCheckoutIdempotencyKey()
+      idempotencyKey
     };
 
     const res = await apiFetch('/payments/create-order', {
       method: 'POST',
       body: JSON.stringify({ orderData })
     });
-    
+
     if (!res.success) {
       throw new Error(res.message || 'Failed to create payment order');
     }
 
+    localStorage.setItem('swamy_pending_checkout', JSON.stringify({
+      sessionId: res.sessionId,
+      razorpayOrderId: res.razorpayOrderId,
+      idempotencyKey,
+      total: res.amount || total,
+    }));
+
     const options = {
       key: res.razorpayKeyId || RAZORPAY_KEY,
-      amount: (res.amount || total) * 100,
+      amount: Math.round((res.amount || total) * 100),
       currency: 'INR',
       name: 'Swamy Bakery',
-      description: 'Snacks Order',
+      description: 'Fresh Snacks Order',
       order_id: res.razorpayOrderId,
       handler: async (response) => {
-        showToast('Payment successful! Verifying...');
+        if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Confirming Order...'; }
+        showToast('Payment received! Verifying order...');
         try {
           const verifyRes = await apiFetch('/orders', {
             method: 'POST',
@@ -1154,86 +1381,43 @@ async function openRazorpay(amount, addr) {
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_signature: response.razorpay_signature
               },
-              mongoOrderId: res.mongoOrderId
+              sessionId: res.sessionId
             })
           });
-          const placedOrder = verifyRes.order || { orderId: res.mongoOrderId, status: 'confirmed', address: addr, total };
-          const savedId = placedOrder.id || placedOrder.orderId || res.mongoOrderId;
-          if (savedId) {
-            localStorage.setItem('swamy_last_order', String(savedId));
-            localStorage.setItem('swamy_last_order_data', JSON.stringify(placedOrder));
-            addToLocalOrderHistory(placedOrder);
+          if (!verifyRes.success || !verifyRes.order) {
+            throw new Error(verifyRes.message || 'Order verification failed');
           }
-          cart = []; appliedCoupon = null; saveCart();
-          navigate('order-success');
-          setTimeout(() => renderOrderSuccess(placedOrder), 100);
+          finalizeConfirmedOrder(verifyRes.order);
         } catch (vErr) {
+          // If network dropped after payment succeeded, attempt server-side Razorpay reconciliation
+          if (await reconcileAndCompleteCheckout()) return;
+          showCheckoutError('Payment was received, but we could not confirm the connection. Click below to verify without paying again.', true);
           showToast('Verification error: ' + vErr.message);
-          if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
+          resetBtn(total);
         }
       },
-      prefill: { name: addr.firstName + ' ' + addr.lastName, email: addr.email, contact: addr.phone },
+      prefill: { name: `${addr.firstName} ${addr.lastName || ''}`.trim(), email: addr.email, contact: addr.phone },
       theme: { color: '#D9480F' },
-      modal: { 
+      modal: {
         ondismiss: () => {
-          showToast('Payment cancelled. Order saved as Pending.');
-          if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
-        } 
+          showToast('Payment cancelled. Your cart is safe.');
+          resetBtn(total);
+        }
       },
     };
     const rzp = new Razorpay(options);
     rzp.on('payment.failed', (resp) => {
       const reason = resp?.error?.description || resp?.error?.reason || 'Payment failed. Please try again.';
+      showCheckoutError('Payment failed: ' + reason);
       showToast('Payment Failed: ' + reason);
-      if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + total; }
+      resetBtn(total);
     });
     rzp.open();
   } catch (err) {
+    if (err.status === 409 && await reconcileAndCompleteCheckout()) return;
+    showCheckoutError(err.message || 'Could not initialize payment. Please try again.');
     showToast('Payment Error: ' + err.message);
-    if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + amount; }
-  }
-}
-
-async function submitOrder(addr, paymentMethod, paymentData = null) {
-  const btn = document.getElementById('placeOrderBtn');
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Placing Order...'; }
-  const { subtotal, delivery, total } = getCartTotals();
-  
-  let paymentPayload = { method: paymentMethod };
-  if (paymentMethod === 'online' && paymentData) {
-    paymentPayload = { ...paymentPayload, ...paymentData };
-  }
-
-  const orderData = {
-    items: cart.map(c => {
-      const p = findProduct(c.id);
-      return { id: c.id, name: p?.name||'', price: c.price||p?.price||0, qty: c.qty, image: p?.image||'', weight: c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g' };
-    }),
-    address: addr,
-    payment: paymentPayload,
-    deliverySlot: selectedSlot,
-    subtotal, deliveryCharge: delivery, total,
-  };
-  try {
-    const data = await apiFetch('/orders', { method: 'POST', body: JSON.stringify(orderData) });
-    if (data.success) {
-      const placedOrder = data.order || { ...orderData, id: data.orderId, status: 'confirmed' };
-      const savedId = placedOrder.id || placedOrder.orderId || data.orderId || '';
-      if (savedId) {
-        localStorage.setItem('swamy_last_order', String(savedId));
-        localStorage.setItem('swamy_last_order_data', JSON.stringify(placedOrder));
-        addToLocalOrderHistory(placedOrder);
-      }
-      cart = []; saveCart();
-      navigate('order-success');
-      setTimeout(() => renderOrderSuccess(placedOrder), 100);
-    } else {
-      showToast('Order failed: ' + (data.message || 'Please try again'));
-      if (btn) { btn.disabled = false; btn.textContent = 'Place Order →'; }
-    }
-  } catch {
-    showToast('Cannot connect to server. Please check your connection.');
-    if (btn) { btn.disabled = false; btn.textContent = 'Place Order →'; }
+    resetBtn(amount);
   }
 }
 
@@ -1257,11 +1441,23 @@ function getLocalOrderHistory() {
 // ============================================================
 // MY ORDERS
 // ============================================================
+function renderOrderListSkeletons(listEl, count = 3) {
+  if (!listEl) return;
+  listEl.innerHTML = Array.from({ length: count }, () => `
+    <div class="skeleton-row" aria-hidden="true">
+      <div class="skeleton" style="width:54px;height:54px;border-radius:12px;flex-shrink:0"></div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:8px">
+        <div class="skeleton skeleton-line" style="width:45%"></div>
+        <div class="skeleton skeleton-line" style="width:75%"></div>
+        <div class="skeleton skeleton-line" style="width:35%"></div>
+      </div>
+    </div>`).join('');
+}
+
 async function renderMyOrders() {
   showOrdersList();
   const listEl = document.getElementById('myOrdersList');
-  listEl.innerHTML = `<div class="empty-state"><div class="spinner" style="border-top-color:var(--orange);border-color:var(--cream2);width:28px;height:28px;margin:0 auto 1rem"></div><p style="color:var(--text2)">Loading your orders...</p></div>`;
-  // Render local orders immediately
+  renderOrderListSkeletons(listEl, 3);
   let orders = getLocalOrderHistory();
   if (orders.length > 0) {
     renderOrderListHTML(listEl, orders);
@@ -1275,7 +1471,10 @@ async function renderMyOrders() {
         renderOrderListHTML(listEl, orders);
       }
     } catch (err) {
-      console.warn('Backend fetch failed for orders, using local history');
+      if (orders.length === 0) {
+        renderApiErrorState(listEl, err.message || 'Could not load your orders.', 'renderMyOrders()');
+        return;
+      }
     }
   }
 
@@ -1324,7 +1523,7 @@ async function openOrderDetail(orderId) {
   detailWrap.style.display = 'block';
   window.scrollTo(0, 0);
   const contentEl = document.getElementById('myOrdersDetailContent');
-  contentEl.innerHTML = `<div style="text-align:center;padding:3rem"><div class="spinner" style="border-top-color:var(--orange);border-color:var(--cream2);width:28px;height:28px;margin:0 auto 1rem"></div><p style="color:var(--text2)">Loading order details...</p></div>`;
+  renderOrderListSkeletons(contentEl, 2);
   const history = getLocalOrderHistory();
   const cachedMatch = history.find(o => String(o.id || o.orderId) === String(orderId)) || null;
   let order = null;
@@ -1395,7 +1594,7 @@ function renderOrderDetailHTML(o) {
     <div style="background:var(--white);border-radius:var(--r-lg);padding:1.25rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border);margin-bottom:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.8rem">
       <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Order ID</div><div style="font-size:1.05rem;font-weight:700;color:var(--brown);font-family:'Playfair Display',serif">#${safeSanitize(orderId)}</div></div>
       <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Total</div><div style="font-size:1.05rem;font-weight:700;color:var(--brown)">₹${o.total||0}</div></div>
-      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Payment</div><div style="font-size:0.9rem;font-weight:600;color:var(--brown)">${safeSanitize((o.payment?.method||'cod').toUpperCase())}</div></div>
+      <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Payment</div><div style="font-size:0.9rem;font-weight:600;color:var(--brown)">${safeSanitize((o.payment?.method||'online').toUpperCase())}</div></div>
       <div><div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:var(--color-cta)">Delivery Status</div><div style="font-size:0.85rem;font-weight:600;color:var(--brown)">${est}</div></div>
     </div>
     <div style="background:var(--white);border-radius:var(--r-lg);padding:1.35rem;box-shadow:var(--shadow-sm);border:1px solid var(--color-border);margin-bottom:1rem">
@@ -1478,7 +1677,7 @@ function renderOrderSuccess(order) {
         <div style="background:var(--white);border-radius:var(--radius-lg);padding:1.5rem;box-shadow:var(--shadow)">
           <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--orange);margin-bottom:1rem">Order Info</div>
           <div style="font-size:0.85rem;color:var(--text2);line-height:2">
-            <div><i class="ph ph-credit-card"></i> Payment: <strong style="color:var(--brown)">${(order.payment?.method||'cod').toUpperCase()}</strong></div>
+            <div><i class="ph ph-credit-card"></i> Payment: <strong style="color:var(--brown)">${(order.payment?.method||'online').toUpperCase()}</strong></div>
             <div><i class="ph ph-calendar"></i> Est. Delivery: <strong style="color:var(--brown)">${est}</strong></div>
           </div>
         </div>
@@ -1588,6 +1787,15 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
+      <button type="button" class="account-menu-card" onclick="handleInstallMenuClick()">
+        <div class="account-menu-icon"><img src="logo.webp" alt="" width="24" height="24" style="border-radius:6px"/></div>
+        <div class="account-menu-text">
+          <div class="account-menu-title">${isAppInstalled() ? 'App Installed' : 'Install Swamy Bakery App'}</div>
+          <div class="account-menu-sub">${isAppInstalled() ? 'Open notification settings' : 'Faster ordering & live alerts'}</div>
+        </div>
+        <i class="ph ph-caret-right account-menu-chevron"></i>
+      </button>
+
       ${authUser ? `
       <button type="button" class="account-menu-card danger" onclick="handleLoginClick()">
         <div class="account-menu-icon"><i class="ph ph-sign-out"></i></div>
@@ -1628,14 +1836,7 @@ function renderAccount() {
           </div>`).join('') : '<p style="font-size:0.85rem;color:var(--text2)">No saved addresses yet. Save one during checkout.</p>'}
       </div>` : ''}
 
-    ${_accountSection === 'notifications' ? `
-      <div class="account-panel">
-        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Notification Preferences &amp; App</h3>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-          <button type="button" class="btn-primary btn-sm" onclick="enablePushNotifications()">Enable Order &amp; Offer Alerts</button>
-          <button type="button" class="btn-outline btn-sm" onclick="promptPwaInstall()">Install App</button>
-        </div>
-      </div>` : ''}
+    ${_accountSection === 'notifications' ? renderNotificationPreferencesPanel() : ''}
 
     ${_accountSection === 'support' ? `
       <div class="account-panel">
@@ -1647,8 +1848,52 @@ function renderAccount() {
       </div>` : ''}
 
     ${_accountSection === 'privacy' ? `
-      <div class="account-panel">
-        <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Policies &amp; Security</h3>
+      <div class="account-panel" id="privacySecurityPanel">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:0.85rem">
+          <h3 style="font-size:1rem;color:var(--color-primary);margin:0">Privacy &amp; Security</h3>
+          <button type="button" class="btn-primary btn-sm" id="openChangePwBtn" onclick="toggleChangePasswordForm()">
+            <i class="ph ph-lock-key"></i> Change Password
+          </button>
+        </div>
+
+        <div id="changePasswordWrap" style="display:${_showChangePwForm ? 'block' : 'none'};background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--r);padding:1rem;margin-bottom:1rem">
+          ${authUser ? `
+            <h4 style="font-size:0.95rem;color:var(--color-primary);margin-bottom:0.75rem">Change Account Password</h4>
+            <div id="cpStatusBox" class="loc-status-box" style="display:none;margin-top:0;margin-bottom:0.85rem"></div>
+            <form id="changePasswordForm" onsubmit="submitChangePassword(event)" novalidate>
+              <div class="form-group">
+                <label for="cp-current">Current Password *</label>
+                <div class="pw-field-wrap">
+                  <input type="password" id="cp-current" placeholder="Enter current password" autocomplete="current-password" required/>
+                  <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('cp-current', this)"><i class="ph ph-eye"></i></button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="cp-new">New Password *</label>
+                <div class="pw-field-wrap">
+                  <input type="password" id="cp-new" placeholder="Enter new password" autocomplete="new-password" required/>
+                  <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('cp-new', this)"><i class="ph ph-eye"></i></button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="cp-confirm">Confirm New Password *</label>
+                <div class="pw-field-wrap">
+                  <input type="password" id="cp-confirm" placeholder="Re-enter new password" autocomplete="new-password" required/>
+                  <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('cp-confirm', this)"><i class="ph ph-eye"></i></button>
+                </div>
+              </div>
+              <div class="pw-rules-box">
+                Must be at least <strong>8 characters</strong> with an <strong>uppercase</strong> letter, a <strong>lowercase</strong> letter, and a <strong>number</strong>. Different from current password.
+              </div>
+              <button type="submit" class="btn-primary" id="cpSubmitBtn" style="width:100%;justify-content:center">Update Password</button>
+            </form>
+          ` : `
+            <p style="font-size:0.86rem;color:var(--text2);margin-bottom:0.75rem">Please log in to change your account password.</p>
+            <button type="button" class="btn-primary btn-sm" onclick="openLogin()">Login to Continue</button>
+          `}
+        </div>
+
+        <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:var(--color-muted);margin-bottom:0.55rem">Legal &amp; Store Policies</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn-outline btn-sm" onclick="navigate('privacy')">Privacy Policy</button>
           <button type="button" class="btn-outline btn-sm" onclick="navigate('shipping')">Shipping Policy</button>
@@ -1678,8 +1923,9 @@ function toggleWishlist(event, pid) {
   else { wishlist.push(key); showToast('Added to wishlist <i class="ph ph-heart"></i>'); }
   localStorage.setItem('swamy_wish', JSON.stringify(wishlist));
   updateWishlistBadge();
-  const cardBtn = document.querySelector(`#card-${pid} .wishlist-btn`);
-  if (cardBtn) cardBtn.classList.toggle('active', added);
+  document.querySelectorAll(`.product-card[data-product-id="${CSS.escape(key)}"] .wishlist-btn`).forEach(btn => {
+    btn.classList.toggle('active', added);
+  });
   const pdpBtn = document.getElementById('pdpWishBtn');
   if (pdpBtn && currentProduct && String(getProductId(currentProduct)) === key) {
     pdpBtn.innerHTML = added ? '<i class="ph-fill ph-heart" style="color:var(--color-cta)"></i>' : '<i class="ph ph-heart"></i>';
@@ -1746,7 +1992,248 @@ function handleLoginClick() {
   } else { openLogin(); }
 }
 
-function openLogin()  { document.getElementById('loginModal').classList.add('open'); }
+let _showChangePwForm = false;
+let _fpEmail = '';
+let _fpResetToken = '';
+let _fpCooldownTimer = null;
+let _fpInFlight = false;
+let _cpInFlight = false;
+
+function togglePasswordVisibility(inputId, btn) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  if (btn) {
+    btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    btn.innerHTML = showing ? '<i class="ph ph-eye"></i>' : '<i class="ph ph-eye-slash"></i>';
+  }
+}
+
+function toggleChangePasswordForm() {
+  _showChangePwForm = !_showChangePwForm;
+  renderAccount();
+}
+
+function setFpStatus(msg, type = '') {
+  const box = document.getElementById('fpStatusBox');
+  if (!box) return;
+  if (!msg) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.className = 'loc-status-box' + (type ? ' ' + type : '');
+  box.textContent = msg;
+}
+
+function setCpStatus(msg, type = '') {
+  const box = document.getElementById('cpStatusBox');
+  if (!box) return;
+  if (!msg) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.className = 'loc-status-box' + (type ? ' ' + type : '');
+  box.textContent = msg;
+}
+
+function openForgotPasswordView() {
+  document.getElementById('authTabsBar').style.display = 'none';
+  document.getElementById('loginForm').style.display = 'none';
+  document.getElementById('signupForm').style.display = 'none';
+  document.getElementById('forgotPasswordFlow').style.display = 'block';
+  document.getElementById('fpStepEmail').style.display = 'block';
+  document.getElementById('fpStepOtp').style.display = 'none';
+  document.getElementById('fpStepReset').style.display = 'none';
+  document.getElementById('modalTitle').textContent = 'Reset Password';
+  document.getElementById('modalSub').textContent = 'Enter your registered email to receive a 6-digit code';
+  const loginEmail = document.getElementById('li-email')?.value.trim();
+  if (loginEmail && document.getElementById('fp-email')) {
+    document.getElementById('fp-email').value = loginEmail;
+  }
+  setFpStatus('', '');
+}
+
+function backToLoginView() {
+  clearInterval(_fpCooldownTimer);
+  _fpResetToken = '';
+  document.getElementById('forgotPasswordFlow').style.display = 'none';
+  document.getElementById('authTabsBar').style.display = 'flex';
+  document.getElementById('loginForm').style.display = 'block';
+  document.getElementById('signupForm').style.display = 'none';
+  document.getElementById('modalTitle').textContent = 'Welcome Back!';
+  document.getElementById('modalSub').textContent = 'Sign in to access your orders';
+  document.querySelectorAll('.auth-tab').forEach((t, i) => t.classList.toggle('active', i === 0));
+  setFpStatus('', '');
+}
+
+function startOtpCooldown(seconds = 60) {
+  clearInterval(_fpCooldownTimer);
+  let remaining = Math.max(1, Number(seconds) || 60);
+  const btn = document.getElementById('fpResendBtn');
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = `Resend Code (${remaining}s)`;
+  _fpCooldownTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearInterval(_fpCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = 'Resend Code';
+    } else {
+      btn.textContent = `Resend Code (${remaining}s)`;
+    }
+  }, 1000);
+}
+
+async function requestPasswordResetOtp(isResend = false) {
+  if (_fpInFlight) return;
+  const email = (isResend ? _fpEmail : document.getElementById('fp-email')?.value.trim()) || '';
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    setFpStatus('Please enter a valid email address.', 'error');
+    return;
+  }
+  _fpInFlight = true;
+  const btn = document.getElementById(isResend ? 'fpResendBtn' : 'fpSendBtn');
+  const origText = btn?.textContent || '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Sending...'; }
+  setFpStatus('', '');
+
+  try {
+    const res = await apiFetch('/users/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    _fpEmail = email;
+    document.getElementById('fpStepEmail').style.display = 'none';
+    document.getElementById('fpStepOtp').style.display = 'block';
+    document.getElementById('modalSub').textContent = `Enter the 6-digit code sent to ${email}`;
+    setFpStatus(res.message || 'If an account exists with this email, a verification code will be sent.', 'success');
+    startOtpCooldown(res.cooldownSeconds || 60);
+  } catch (err) {
+    setFpStatus(err.message || 'Could not send verification code.', 'error');
+    if (err.data?.retryAfterSeconds) {
+      startOtpCooldown(err.data.retryAfterSeconds);
+    } else if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  } finally {
+    _fpInFlight = false;
+    if (!isResend && btn) { btn.disabled = false; btn.textContent = origText; }
+  }
+}
+
+async function verifyPasswordResetOtp() {
+  if (_fpInFlight) return;
+  const otp = document.getElementById('fp-otp')?.value.replace(/\D/g, '').trim() || '';
+  if (!/^\d{6}$/.test(otp)) {
+    setFpStatus('Please enter the 6-digit verification code.', 'error');
+    return;
+  }
+  _fpInFlight = true;
+  const btn = document.getElementById('fpVerifyBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Verifying...'; }
+  setFpStatus('', '');
+
+  try {
+    const res = await apiFetch('/users/verify-reset-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email: _fpEmail, otp }),
+    });
+    _fpResetToken = res.resetToken;
+    document.getElementById('fpStepOtp').style.display = 'none';
+    document.getElementById('fpStepReset').style.display = 'block';
+    document.getElementById('modalSub').textContent = 'Create a strong new password for your account';
+    setFpStatus('Code verified! Enter your new password below.', 'success');
+  } catch (err) {
+    setFpStatus(err.message || 'Invalid or expired verification code.', 'error');
+  } finally {
+    _fpInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Verify Code'; }
+  }
+}
+
+async function submitResetPassword() {
+  if (_fpInFlight) return;
+  const newPassword = document.getElementById('fp-newpass')?.value || '';
+  const confirmPassword = document.getElementById('fp-confirmpass')?.value || '';
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    setFpStatus('Password must be 8+ characters with uppercase, lowercase, and a number.', 'error');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setFpStatus('New password and confirmation do not match.', 'error');
+    return;
+  }
+  _fpInFlight = true;
+  const btn = document.getElementById('fpResetBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Resetting...'; }
+  setFpStatus('', '');
+
+  try {
+    const res = await apiFetch('/users/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ email: _fpEmail, resetToken: _fpResetToken, newPassword, confirmPassword }),
+    });
+    showToast(res.message || 'Password reset successfully! Please log in.');
+    backToLoginView();
+    if (document.getElementById('li-email')) document.getElementById('li-email').value = _fpEmail;
+    if (document.getElementById('li-pass')) document.getElementById('li-pass').value = '';
+  } catch (err) {
+    setFpStatus(err.message || 'Could not reset password.', 'error');
+  } finally {
+    _fpInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Reset Password'; }
+  }
+}
+
+async function submitChangePassword(e) {
+  e.preventDefault();
+  if (_cpInFlight) return;
+  const currentPassword = document.getElementById('cp-current')?.value || '';
+  const newPassword     = document.getElementById('cp-new')?.value || '';
+  const confirmPassword = document.getElementById('cp-confirm')?.value || '';
+
+  if (!currentPassword) { setCpStatus('Please enter your current password.', 'error'); return; }
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    setCpStatus('New password must be 8+ characters with uppercase, lowercase, and a number.', 'error');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setCpStatus('New password and confirmation do not match.', 'error');
+    return;
+  }
+  if (newPassword === currentPassword) {
+    setCpStatus('New password must be different from your current password.', 'error');
+    return;
+  }
+
+  _cpInFlight = true;
+  const btn = document.getElementById('cpSubmitBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Updating...'; }
+  setCpStatus('', '');
+
+  try {
+    const res = await apiFetch('/users/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
+    });
+    // Existing sessions are invalidated on the backend — sign out locally and prompt re-login
+    authToken = null;
+    authUser = null;
+    _showChangePwForm = false;
+    localStorage.removeItem('swamy_token');
+    localStorage.removeItem('swamy_user');
+    updateLoginUI();
+    renderAccount();
+    showToast(res.message || 'Password updated! Please log in with your new password.');
+    openLogin();
+  } catch (err) {
+    setCpStatus(err.message || 'Could not update password.', 'error');
+  } finally {
+    _cpInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Update Password'; }
+  }
+}
+
+function openLogin()  { backToLoginView(); document.getElementById('loginModal').classList.add('open'); }
 function closeLogin() { document.getElementById('loginModal').classList.remove('open'); }
 function closeLoginRequired() { document.getElementById('loginRequiredModal').classList.remove('open'); }
 
@@ -1760,6 +2247,17 @@ document.getElementById('loginModal').addEventListener('click', e => {
 });
 document.getElementById('loginRequiredModal').addEventListener('click', e => {
   if (e.target === document.getElementById('loginRequiredModal')) closeLoginRequired();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeLogin();
+    closeLoginRequired();
+    closeMobileMenu();
+    closeLocationModal();
+    closeSmartSearchDropdown();
+    if (typeof dismissInstallSheet === 'function') dismissInstallSheet(false);
+    if (typeof dismissNotifyOnboard === 'function') dismissNotifyOnboard();
+  }
 });
 
 function switchAuth(type, el) {
@@ -1784,6 +2282,7 @@ async function submitLogin() {
       closeLogin();
       showToast(`Welcome back, ${data.user.name}! <i class="ph ph-hand-waving"></i>`);
       updateLoginUI();
+      syncAccountAddresses();
       if (cart.length > 0 && document.getElementById('page-checkout').classList.contains('active')) {
         renderCheckout();
       } else if (cart.length > 0) {
@@ -1831,8 +2330,88 @@ window.addEventListener('scroll', () => {
   document.getElementById('mainNav').classList.toggle('scrolled', window.scrollY > 20);
 });
 
-function toggleMobileMenu() { document.getElementById('mobileMenu').classList.toggle('open'); }
-function closeMobileMenu()  { document.getElementById('mobileMenu').classList.remove('open'); }
+let _drawerOpen = false;
+let _drawerScrollY = 0;
+
+function _handleDrawerKeydown(e) {
+  if (!_drawerOpen || e.key !== 'Tab') return;
+  const drawer = document.getElementById('mobileMenu');
+  if (!drawer) return;
+  const focusables = [...drawer.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openMobileMenu() {
+  if (_drawerOpen) return;
+  const drawer = document.getElementById('mobileMenu');
+  const backdrop = document.getElementById('mobileDrawerBackdrop');
+  const btn = document.getElementById('hamburgerBtn');
+  if (!drawer) return;
+
+  _drawerOpen = true;
+  _drawerScrollY = window.scrollY || window.pageYOffset || 0;
+  document.body.style.position = 'fixed';
+  document.body.style.top = `-${_drawerScrollY}px`;
+  document.body.style.left = '0';
+  document.body.style.right = '0';
+  document.body.style.overflow = 'hidden';
+
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  if (backdrop) backdrop.classList.add('open');
+  if (btn) {
+    btn.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-label', 'Close menu');
+  }
+  document.addEventListener('keydown', _handleDrawerKeydown);
+  setTimeout(() => document.getElementById('drawerCloseBtn')?.focus(), 50);
+}
+
+function closeMobileMenu(opts = {}) {
+  if (!_drawerOpen) return;
+  const { skipScrollRestore = false, restoreFocus = true } = opts;
+  const drawer = document.getElementById('mobileMenu');
+  const backdrop = document.getElementById('mobileDrawerBackdrop');
+  const btn = document.getElementById('hamburgerBtn');
+
+  _drawerOpen = false;
+  if (drawer) {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+  }
+  if (backdrop) backdrop.classList.remove('open');
+  if (btn) {
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-label', 'Open menu');
+  }
+  document.removeEventListener('keydown', _handleDrawerKeydown);
+
+  document.body.style.position = '';
+  document.body.style.top = '';
+  document.body.style.left = '';
+  document.body.style.right = '';
+  document.body.style.overflow = '';
+  if (!skipScrollRestore) {
+    window.scrollTo(0, _drawerScrollY);
+  }
+  if (restoreFocus && btn) btn.focus();
+}
+
+function toggleMobileMenu() {
+  if (_drawerOpen) closeMobileMenu();
+  else openMobileMenu();
+}
 
 // ============================================================
 // INIT
@@ -1849,29 +2428,34 @@ function closeMobileMenu()  { document.getElementById('mobileMenu').classList.re
   } catch { localStorage.removeItem('swamy_last_order'); }
 })();
 
+const VALID_ROUTES = ['home', 'shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders', 'account', 'contact', 'privacy', 'shipping', 'terms', 'refund', 'order-success'];
+
+function applyHashRoute(hashStr, isBoot = false) {
+  const hash = String(hashStr || '').replace(/^#/, '');
+  if (!hash || hash === 'home') {
+    if (isBoot) history.replaceState({ page: 'home' }, '', '#home');
+    else if (_currentPage !== 'home') navigate('home', { fromPopstate: true });
+    return;
+  }
+  if (hash.startsWith('product-')) {
+    const pid = hash.slice('product-'.length);
+    if (pid) openProduct(pid, { fromPopstate: !isBoot });
+    return;
+  }
+  if (VALID_ROUTES.includes(hash)) {
+    if (isBoot) history.replaceState({ page: 'home' }, '', '#home');
+    navigate(hash, { fromPopstate: !isBoot });
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  applyHashRoute(location.hash, false);
+});
+
 // ── Boot: show home page and seed the history stack ──────────
-// Ensure home page is visible on load
 document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
 const _homePage = document.getElementById('page-home');
 if (_homePage) _homePage.classList.add('active');
-
-// Handle deep-link via hash on load (e.g. after Netlify redirect)
-(function _handleInitHash() {
-  const hash = location.hash.replace('#', '');
-  if (hash && hash !== 'home') {
-    const page = hash.split('-')[0]; // 'product-5' → 'product'
-    const pid  = hash.includes('-') ? hash.split('-')[1] : null;
-    history.replaceState({ page: 'home' }, '', '#home');
-    if (pid) {
-      history.pushState({ page: page, pid }, '', '#' + hash);
-      openProduct(pid, { fromPopstate: false });
-    } else if (page) {
-      navigate(page);
-    }
-  } else {
-    history.replaceState({ page: 'home' }, '', '#home');
-  }
-})();
 // ============================================================
 // HERO CAROUSEL
 // ============================================================
@@ -1938,16 +2522,52 @@ updateCartBadge();
 updateWishlistBadge();
 updateLoginUI();
 
-const initialHash = window.location.hash.replace('#', '');
-if (initialHash && ['shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders', 'account', 'contact', 'privacy', 'shipping', 'terms'].includes(initialHash)) {
-  navigate(initialHash);
-}
-
 // ============================================================
-// PWA INSTALL & WEB PUSH NOTIFICATIONS
+// SMART PWA INSTALL & GRANULAR WEB PUSH NOTIFICATIONS
 // ============================================================
 let _deferredInstallPrompt = null;
 let _swRegistration = null;
+let _pushSubscribed = false;
+let _pushEndpoint = null;
+let _engagementCount = 0;
+let _installSheetShownThisSession = false;
+
+const INSTALL_DISMISS_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const DEFAULT_NOTIF_PREFS = {
+  transactional: {
+    orderConfirmed: true,
+    orderShipped:   true,
+    outForDelivery: true,
+    orderDelivered: true,
+  },
+  promotional: {
+    newOffers:         false,
+    festivalDiscounts: false,
+    newProducts:       false,
+    specialCoupons:    false,
+  },
+};
+
+function getNotificationPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('swamy_notif_prefs') || 'null');
+    if (raw && raw.transactional && raw.promotional) {
+      return {
+        transactional: { ...DEFAULT_NOTIF_PREFS.transactional, ...raw.transactional },
+        promotional:   { ...DEFAULT_NOTIF_PREFS.promotional,   ...raw.promotional },
+      };
+    }
+  } catch {}
+  return {
+    transactional: { ...DEFAULT_NOTIF_PREFS.transactional },
+    promotional:   { ...DEFAULT_NOTIF_PREFS.promotional },
+  };
+}
+
+function saveNotificationPrefsLocal(prefs) {
+  localStorage.setItem('swamy_notif_prefs', JSON.stringify(prefs));
+}
 
 function isIosSafari() {
   const ua = navigator.userAgent || '';
@@ -1956,15 +2576,152 @@ function isIosSafari() {
   return isIOS && !isStandalone;
 }
 
+function isAppInstalled() {
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  return standalone || localStorage.getItem('swamy_pwa_installed') === '1';
+}
+
+function isInstallDismissedRecently() {
+  const ts = Number(localStorage.getItem('swamy_pwa_dismissed_at') || 0);
+  if (!ts) return false;
+  return (Date.now() - ts) < INSTALL_DISMISS_MS;
+}
+
+function updateInstallUI() {
+  const installed = isAppInstalled();
+  const deskBtn = document.getElementById('desktopInstallBtn');
+  const deskLbl = document.getElementById('desktopInstallLabel');
+  if (deskBtn && deskLbl) {
+    deskBtn.classList.toggle('installed', installed);
+    deskLbl.textContent = installed ? 'App Installed' : 'Install App';
+    deskBtn.title = installed ? 'App Installed — Open Notification Settings' : 'Install Swamy Bakery App';
+  }
+  const mobLbl = document.getElementById('mobileMenuInstallLabel');
+  if (mobLbl) {
+    mobLbl.textContent = installed ? 'App Installed · Notifications' : 'Install Swamy Bakery App';
+  }
+}
+
+function handleInstallMenuClick() {
+  if (isAppInstalled()) {
+    _accountSection = 'notifications';
+    navigate('account');
+    return;
+  }
+  openInstallSheet();
+}
+
+function openInstallSheet() {
+  if (isAppInstalled()) return;
+  const modal = document.getElementById('installSheetModal');
+  if (!modal) return;
+  const iosGuide = document.getElementById('installSheetIosGuide');
+  const fallbackNote = document.getElementById('installSheetFallbackNote');
+  const cta = document.getElementById('installSheetCta');
+
+  if (isIosSafari()) {
+    if (iosGuide) iosGuide.style.display = 'block';
+    if (fallbackNote) fallbackNote.style.display = 'none';
+    if (cta) cta.style.display = 'none';
+  } else if (_deferredInstallPrompt) {
+    if (iosGuide) iosGuide.style.display = 'none';
+    if (fallbackNote) fallbackNote.style.display = 'none';
+    if (cta) cta.style.display = 'inline-flex';
+  } else {
+    if (iosGuide) iosGuide.style.display = 'none';
+    if (fallbackNote) fallbackNote.style.display = 'block';
+    if (cta) cta.style.display = 'none';
+  }
+  modal.classList.add('open');
+}
+
+function dismissInstallSheet(recordCooldown = true) {
+  const modal = document.getElementById('installSheetModal');
+  if (modal) modal.classList.remove('open');
+  if (recordCooldown) {
+    localStorage.setItem('swamy_pwa_dismissed_at', String(Date.now()));
+  }
+}
+
+async function triggerInstallFromSheet() {
+  if (!_deferredInstallPrompt) {
+    if (isIosSafari()) showToast('Tap Share → "Add to Home Screen" to install on iPhone.');
+    return;
+  }
+  _deferredInstallPrompt.prompt();
+  const { outcome } = await _deferredInstallPrompt.userChoice;
+  _deferredInstallPrompt = null;
+  if (outcome === 'accepted') {
+    localStorage.setItem('swamy_pwa_installed', '1');
+    dismissInstallSheet(false);
+    updateInstallUI();
+    showToast('Swamy Bakery app installed!');
+    setTimeout(() => openNotifyOnboard(), 450);
+  } else {
+    dismissInstallSheet(true);
+  }
+}
+
+function trackInstallEngagement(page) {
+  const blockedPages = ['checkout', 'cart', 'order-success'];
+  if (blockedPages.includes(page)) return;
+  if (isAppInstalled() || isInstallDismissedRecently() || _installSheetShownThisSession) return;
+  _engagementCount += 1;
+  if (_engagementCount >= 2 && (_deferredInstallPrompt || isIosSafari())) {
+    _installSheetShownThisSession = true;
+    setTimeout(() => {
+      if (!blockedPages.includes(_currentPage) && !isAppInstalled() && !isInstallDismissedRecently()) {
+        openInstallSheet();
+      }
+    }, 1200);
+  }
+}
+
+function openNotifyOnboard() {
+  const modal = document.getElementById('notifyOnboardModal');
+  if (!modal) return;
+  const deniedBox = document.getElementById('notifyOnboardDeniedBox');
+  const cta = document.getElementById('notifyOnboardCta');
+  const isDenied = ('Notification' in window) && Notification.permission === 'denied';
+  if (deniedBox) deniedBox.style.display = isDenied ? 'block' : 'none';
+  if (cta) cta.style.display = isDenied ? 'none' : 'inline-flex';
+  modal.classList.add('open');
+}
+
+function dismissNotifyOnboard() {
+  const modal = document.getElementById('notifyOnboardModal');
+  if (modal) modal.classList.remove('open');
+}
+
+async function enableNotificationsFromOnboard() {
+  const promoChecked = Boolean(document.getElementById('onboardPromoChk')?.checked);
+  const prefs = getNotificationPrefs();
+  if (promoChecked) {
+    prefs.promotional.newOffers = true;
+    prefs.promotional.festivalDiscounts = true;
+  }
+  saveNotificationPrefsLocal(prefs);
+  const ok = await enablePushNotifications(null, prefs);
+  if (ok) dismissNotifyOnboard();
+}
+
+document.getElementById('installSheetModal')?.addEventListener('click', e => {
+  if (e.target === document.getElementById('installSheetModal')) dismissInstallSheet(true);
+});
+document.getElementById('notifyOnboardModal')?.addEventListener('click', e => {
+  if (e.target === document.getElementById('notifyOnboardModal')) dismissNotifyOnboard();
+});
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', async () => {
     try {
       _swRegistration = await navigator.serviceWorker.register('/sw.js');
       const existingSub = await _swRegistration.pushManager?.getSubscription();
-      const btn = document.getElementById('pushOptInBtn');
-      if (existingSub && btn) {
-        btn.textContent = 'Notifications Enabled';
+      if (existingSub) {
+        _pushSubscribed = true;
+        _pushEndpoint = existingSub.endpoint;
       }
+      loadNotificationPreferences();
     } catch (e) {
       console.warn('SW registration failed:', e);
     }
@@ -1972,34 +2729,109 @@ if ('serviceWorker' in navigator) {
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {
+  if (isAppInstalled()) return;
   e.preventDefault();
   _deferredInstallPrompt = e;
-  const installBtn = document.getElementById('pwaInstallBtn');
-  if (installBtn) installBtn.style.display = 'inline-block';
+  updateInstallUI();
 });
 
-window.addEventListener('load', () => {
-  if (isIosSafari()) {
-    const txt = document.getElementById('pwaStatusText');
-    if (txt) {
-      txt.textContent = 'iPhone: Tap Share → "Add to Home Screen" (iOS 16.4+ required for Web Push notifications).';
-    }
-  }
+window.addEventListener('appinstalled', () => {
+  localStorage.setItem('swamy_pwa_installed', '1');
+  _deferredInstallPrompt = null;
+  updateInstallUI();
+  if (_currentPage === 'account') renderAccount();
+  setTimeout(() => openNotifyOnboard(), 450);
 });
 
-async function promptPwaInstall() {
-  if (_deferredInstallPrompt) {
-    _deferredInstallPrompt.prompt();
-    const { outcome } = await _deferredInstallPrompt.userChoice;
-    if (outcome === 'accepted') {
-      showToast('Swamy Bakery app installed!');
-      const installBtn = document.getElementById('pwaInstallBtn');
-      if (installBtn) installBtn.style.display = 'none';
+async function loadNotificationPreferences() {
+  try {
+    const qs = (!authToken && _pushEndpoint) ? `?endpoint=${encodeURIComponent(_pushEndpoint)}` : '';
+    if (!authToken && !_pushEndpoint) return;
+    const res = await apiFetch('/push/preferences' + qs);
+    if (res.success && res.preferences) {
+      saveNotificationPrefsLocal(res.preferences);
+      if (_currentPage === 'account' && _accountSection === 'notifications') renderAccount();
     }
-    _deferredInstallPrompt = null;
-  } else if (isIosSafari()) {
-    showToast('Tap Share → "Add to Home Screen" to install on iPhone.');
+  } catch {}
+}
+
+async function toggleNotificationPref(group, key, checked) {
+  const prefs = getNotificationPrefs();
+  if (!prefs[group]) return;
+  prefs[group][key] = Boolean(checked);
+  saveNotificationPrefsLocal(prefs);
+  try {
+    await apiFetch('/push/preferences', {
+      method: 'PUT',
+      body: JSON.stringify({ preferences: prefs, endpoint: _pushEndpoint }),
+    });
+    showToast('Notification preferences saved');
+  } catch {
+    showToast('Saved locally on this device');
   }
+}
+
+function renderNotificationPreferencesPanel() {
+  const prefs = getNotificationPrefs();
+  const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+  const isDenied = perm === 'denied';
+  const isGranted = perm === 'granted' && _pushSubscribed;
+
+  return `
+    <div class="account-panel" id="notifPrefsPanel">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:0.9rem">
+        <div>
+          <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:2px">Notification Preferences</h3>
+          <div style="font-size:0.78rem;color:var(--text2)">
+            Status: <strong>${isGranted ? 'Active on this device' : (isDenied ? 'Blocked in browser settings' : (isIosSafari() ? 'Add to Home Screen for iOS Push' : 'Not yet enabled'))}</strong>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${isGranted
+            ? `<button type="button" class="btn-outline btn-sm" onclick="unsubscribePushNotifications()">Disable Push</button>`
+            : (!isDenied ? `<button type="button" class="btn-primary btn-sm" onclick="enablePushNotifications()">Enable Notifications</button>` : '')}
+        </div>
+      </div>
+
+      ${isDenied ? `
+        <div class="loc-status-box error" style="margin-top:0;margin-bottom:0.9rem">
+          Notifications are currently blocked by your browser. To re-enable them, open <strong>Browser Settings → Site Settings → Notifications</strong> for Swamy Bakery and choose <strong>Allow</strong>.
+        </div>` : ''}
+
+      <div class="notif-group">
+        <div class="notif-group-title">Transactional Notifications (Order Updates)</div>
+        ${[
+          ['orderConfirmed', 'Order Confirmed'],
+          ['orderShipped',   'Order Shipped'],
+          ['outForDelivery', 'Out for Delivery'],
+          ['orderDelivered', 'Order Delivered'],
+        ].map(([key, label]) => `
+          <label class="notif-toggle-row">
+            <span>${label}</span>
+            <span class="notif-switch">
+              <input type="checkbox" ${prefs.transactional[key] ? 'checked' : ''} onchange="toggleNotificationPref('transactional','${key}',this.checked)"/>
+              <span class="notif-slider"></span>
+            </span>
+          </label>`).join('')}
+      </div>
+
+      <div class="notif-group">
+        <div class="notif-group-title">Promotional Notifications (Optional)</div>
+        ${[
+          ['newOffers',         'New Offers'],
+          ['festivalDiscounts', 'Festival Discounts'],
+          ['newProducts',       'New Products'],
+          ['specialCoupons',    'Special Coupons'],
+        ].map(([key, label]) => `
+          <label class="notif-toggle-row">
+            <span>${label}</span>
+            <span class="notif-switch">
+              <input type="checkbox" ${prefs.promotional[key] ? 'checked' : ''} onchange="toggleNotificationPref('promotional','${key}',this.checked)"/>
+              <span class="notif-slider"></span>
+            </span>
+          </label>`).join('')}
+      </div>
+    </div>`;
 }
 
 function urlBase64ToUint8Array(base64String) {
@@ -2011,26 +2843,32 @@ function urlBase64ToUint8Array(base64String) {
   return out;
 }
 
-async function enablePushNotifications(orderId = null) {
+async function enablePushNotifications(orderId = null, customPrefs = null) {
   if (isIosSafari()) {
-    showToast('On iPhone, add this app to Home Screen first (iOS 16.4+) to enable push notifications.');
-    return;
+    showToast('On iPhone, tap Share → "Add to Home Screen" first (iOS 16.4+) to enable push notifications.');
+    return false;
   }
   if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
     showToast('Push notifications are not supported in this browser.');
-    return;
+    return false;
+  }
+  if (Notification.permission === 'denied') {
+    showToast('Notifications are blocked. Enable them in your browser site settings.');
+    if (_currentPage === 'account') renderAccount();
+    return false;
   }
   try {
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') {
       showToast('Notification permission was not granted.');
-      return;
+      if (_currentPage === 'account') renderAccount();
+      return false;
     }
     const reg = _swRegistration || await navigator.serviceWorker.ready;
-    const keyRes = await fetch(`${API_BASE}/push/vapid-public-key`).then(r => r.json());
+    const keyRes = await apiFetch('/push/vapid-public-key');
     if (!keyRes.success || !keyRes.publicKey) {
       showToast('Push notifications are not configured on server.');
-      return;
+      return false;
     }
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
@@ -2039,16 +2877,726 @@ async function enablePushNotifications(orderId = null) {
         applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
       });
     }
-    const promoOptIn = Boolean(document.getElementById('promoOptInChk')?.checked);
+    const prefs = customPrefs || getNotificationPrefs();
+    const promoOptIn = Object.values(prefs.promotional).some(Boolean);
+    const orderOptIn = Object.values(prefs.transactional).some(Boolean);
     await apiFetch('/push/subscribe', {
       method: 'POST',
-      body: JSON.stringify({ subscription: sub.toJSON(), promoOptIn, orderOptIn: true, orderId }),
+      body: JSON.stringify({ subscription: sub.toJSON(), preferences: prefs, promoOptIn, orderOptIn, orderId }),
     });
-    const btn = document.getElementById('pushOptInBtn');
-    if (btn) btn.textContent = 'Notifications Enabled';
-    showToast(promoOptIn ? 'Order & promo notifications enabled!' : 'Order notifications enabled!');
+    _pushSubscribed = true;
+    _pushEndpoint = sub.endpoint;
+    if (_currentPage === 'account') renderAccount();
+    showToast('Notifications enabled!');
+    return true;
   } catch (err) {
     showToast('Could not enable notifications: ' + err.message);
+    return false;
   }
 }
 
+async function unsubscribePushNotifications() {
+  try {
+    const reg = _swRegistration || await navigator.serviceWorker?.ready;
+    const sub = await reg?.pushManager?.getSubscription();
+    const endpoint = sub?.endpoint || _pushEndpoint;
+    if (sub) await sub.unsubscribe();
+    if (endpoint) {
+      await apiFetch('/push/unsubscribe', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint }),
+      }).catch(() => {});
+    }
+    _pushSubscribed = false;
+    _pushEndpoint = null;
+    if (_currentPage === 'account') renderAccount();
+    showToast('Push notifications disabled for this device.');
+  } catch (err) {
+    showToast('Could not disable notifications: ' + err.message);
+  }
+}
+
+updateInstallUI();
+
+
+// ============================================================
+// SMART DELIVERY LOCATION, INTERACTIVE MAP & ADDRESS SYNC
+// ============================================================
+let _accountAddresses = [];
+let _locationMap = null;
+let _locationMarker = null;
+let _mapSelectedCoords = { lat: 8.0883, lng: 77.5385 };
+let _mapLastAddress = null;
+let _pinCheckTimer = null;
+let _checkoutPinTimer = null;
+let _lastServiceability = {};
+
+function getSelectedDeliveryAddress() {
+  try {
+    return JSON.parse(localStorage.getItem('swamy_selected_address') || 'null');
+  } catch { return null; }
+}
+
+function setSelectedDeliveryAddress(addr) {
+  if (!addr) {
+    localStorage.removeItem('swamy_selected_address');
+  } else {
+    localStorage.setItem('swamy_selected_address', JSON.stringify(addr));
+  }
+  updateLocationHeaderUI();
+  if (addr?.pincode && /^\d{6}$/.test(String(addr.pincode))) {
+    checkHeaderServiceability(String(addr.pincode));
+  }
+}
+
+function getAllSavedAddresses() {
+  if (authToken && _accountAddresses.length) return _accountAddresses;
+  return getSavedAddresses();
+}
+
+async function syncAccountAddresses() {
+  if (!authToken) {
+    _accountAddresses = [];
+    return;
+  }
+  try {
+    const res = await apiFetch('/users/addresses');
+    if (res.success && Array.isArray(res.addresses)) {
+      _accountAddresses = res.addresses;
+      if (!getSelectedDeliveryAddress() && _accountAddresses.length) {
+        const def = _accountAddresses.find(a => a.isDefault) || _accountAddresses[0];
+        if (def) setSelectedDeliveryAddress(def);
+      }
+      renderSavedAddressesInModal();
+    }
+  } catch {}
+}
+
+function formatShortAddress(addr) {
+  if (!addr) return 'Where should we deliver?';
+  const parts = [addr.area || addr.street || addr.line1, addr.city, addr.pincode].filter(Boolean);
+  return parts.join(', ') || 'Selected Location';
+}
+
+function updateLocationHeaderUI() {
+  const lbl = document.getElementById('selectedLocationLabel');
+  const pill = document.getElementById('locationServicePill');
+  const sel = getSelectedDeliveryAddress();
+  if (lbl) lbl.textContent = formatShortAddress(sel);
+  if (!pill) return;
+  if (!sel || !sel.pincode) {
+    pill.style.display = 'none';
+    return;
+  }
+  const cached = _lastServiceability[sel.pincode];
+  if (!cached) {
+    pill.style.display = 'none';
+    return;
+  }
+  pill.style.display = 'inline-block';
+  if (cached.deliveryAvailable === true) {
+    pill.className = 'loc-service-pill';
+    pill.textContent = cached.estimatedDays ? `Delivery · ${cached.estimatedDays}d` : 'Delivery Available';
+  } else if (cached.deliveryAvailable === false) {
+    pill.className = 'loc-service-pill unavail';
+    pill.textContent = 'Unavailable';
+  } else {
+    pill.className = 'loc-service-pill warn';
+    pill.textContent = 'Check pincode';
+  }
+}
+
+async function fetchPincodeServiceability(pincode) {
+  const clean = String(pincode || '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(clean)) return { success: false, deliveryAvailable: null, message: 'Enter a valid 6-digit pincode' };
+  try {
+    const res = await apiFetch(`/shiprocket/serviceability?pincode=${encodeURIComponent(clean)}&weight=0.5`, { timeoutMs: 9000 });
+    _lastServiceability[clean] = res;
+    return res;
+  } catch (err) {
+    return { success: false, deliveryAvailable: null, message: err.message || 'Could not verify courier serviceability right now.' };
+  }
+}
+
+async function checkHeaderServiceability(pincode) {
+  await fetchPincodeServiceability(pincode);
+  updateLocationHeaderUI();
+}
+
+function renderServiceStatusBox(el, res, pincode) {
+  if (!el) return;
+  el.style.display = 'block';
+  if (res.deliveryAvailable === true) {
+    el.className = 'loc-pin-service-status ok';
+    const eta = res.estimatedDays ? ` · Est. ${safeSanitize(res.estimatedDays)} days` : '';
+    const courier = res.courierName ? ` via ${safeSanitize(res.courierName)}` : '';
+    el.innerHTML = `<i class="ph-fill ph-check-circle"></i> Delivery available to ${safeSanitize(pincode)}${courier}${eta}`;
+  } else if (res.deliveryAvailable === false) {
+    el.className = 'loc-pin-service-status bad';
+    el.innerHTML = `<i class="ph-fill ph-x-circle"></i> Sorry, courier delivery is currently unavailable for pincode ${safeSanitize(pincode)}.`;
+  } else {
+    el.className = 'loc-pin-service-status loading';
+    el.innerHTML = `<i class="ph ph-warning-circle"></i> ${safeSanitize(res.message || 'Delivery availability could not be verified right now.')}`;
+  }
+}
+
+function handleModalPincodeInput(val) {
+  clearTimeout(_pinCheckTimer);
+  const el = document.getElementById('locPinServiceStatus');
+  const clean = String(val || '').replace(/\D/g, '');
+  if (clean.length < 6) {
+    if (el) el.style.display = 'none';
+    return;
+  }
+  if (el) {
+    el.style.display = 'block';
+    el.className = 'loc-pin-service-status loading';
+    el.textContent = 'Checking delivery availability from Kanyakumari (629802)...';
+  }
+  _pinCheckTimer = setTimeout(async () => {
+    const res = await fetchPincodeServiceability(clean);
+    renderServiceStatusBox(el, res, clean);
+  }, 400);
+}
+
+function checkCheckoutPincodeServiceability(val) {
+  clearTimeout(_checkoutPinTimer);
+  const el = document.getElementById('checkoutPinServiceStatus');
+  const clean = String(val || '').replace(/\D/g, '');
+  if (clean.length < 6) {
+    if (el) el.style.display = 'none';
+    return;
+  }
+  if (el) {
+    el.style.display = 'block';
+    el.className = 'loc-pin-service-status loading';
+    el.textContent = 'Checking Shiprocket courier availability...';
+  }
+  _checkoutPinTimer = setTimeout(async () => {
+    const res = await fetchPincodeServiceability(clean);
+    renderServiceStatusBox(el, res, clean);
+  }, 400);
+}
+
+function openLocationModal(initialTab = 'gps') {
+  const modal = document.getElementById('locationModal');
+  if (!modal) return;
+  modal.classList.add('open');
+  syncAccountAddresses();
+  renderSavedAddressesInModal();
+  prefillLocationForm(getSelectedDeliveryAddress());
+  switchLocationTab(initialTab);
+}
+
+function closeLocationModal() {
+  const modal = document.getElementById('locationModal');
+  if (modal) modal.classList.remove('open');
+}
+
+document.getElementById('locationModal')?.addEventListener('click', e => {
+  if (e.target === document.getElementById('locationModal')) closeLocationModal();
+});
+
+function switchLocationTab(tab) {
+  ['gps', 'map', 'manual'].forEach(t => {
+    document.getElementById('locTabBtn-' + t)?.classList.toggle('active', t === tab);
+    document.getElementById('locPane-' + t)?.classList.toggle('active', t === tab);
+  });
+  if (tab === 'map') {
+    setTimeout(() => initLocationMap(), 120);
+  }
+}
+
+function setGpsStatus(msg, type = '') {
+  const box = document.getElementById('gpsStatusBox');
+  if (!box) return;
+  if (!msg) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.className = 'loc-status-box' + (type ? ' ' + type : '');
+  box.innerHTML = msg;
+}
+
+function setLocFormNotice(msg, type = '') {
+  const box = document.getElementById('locFormNotice');
+  if (!box) return;
+  if (!msg) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.className = 'loc-status-box' + (type ? ' ' + type : '');
+  box.innerHTML = msg;
+}
+
+function prefillLocationForm(addr) {
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+  if (!addr) {
+    setVal('loc-edit-id', '');
+    setVal('loc-name', authUser?.name || '');
+    setVal('loc-phone', authUser?.phone || '');
+    return;
+  }
+  setVal('loc-edit-id', addr._id || '');
+  setVal('loc-name', addr.name || [addr.firstName, addr.lastName].filter(Boolean).join(' ') || authUser?.name || '');
+  setVal('loc-phone', addr.phone || authUser?.phone || '');
+  setVal('loc-house', addr.house || '');
+  setVal('loc-street', addr.street || addr.line1 || '');
+  setVal('loc-area', addr.area || '');
+  setVal('loc-landmark', addr.landmark || '');
+  setVal('loc-city', addr.city || '');
+  setVal('loc-pincode', addr.pincode || '');
+  setVal('loc-lat', addr.lat ?? '');
+  setVal('loc-lng', addr.lng ?? '');
+  const stateSel = document.getElementById('loc-state');
+  if (stateSel && addr.state) {
+    const match = [...stateSel.options].find(o => o.value.toLowerCase() === String(addr.state).toLowerCase());
+    stateSel.value = match ? match.value : 'Other';
+  }
+  if (addr.pincode && /^\d{6}$/.test(String(addr.pincode))) {
+    handleModalPincodeInput(addr.pincode);
+  }
+}
+
+async function detectCurrentLocation() {
+  if (!('geolocation' in navigator)) {
+    setGpsStatus('Your browser does not support GPS location detection. Please enter your address manually.', 'error');
+    return;
+  }
+  const btn = document.getElementById('detectGpsBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Detecting Location...'; }
+  setGpsStatus('Requesting GPS permission and locating you...', '');
+
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const { latitude, longitude, accuracy } = pos.coords;
+      try {
+        const res = await apiFetch(`/location/reverse?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}`, { timeoutMs: 9000 });
+        if (!res.success || !res.address) throw new Error(res.message || 'Could not resolve address');
+        const detected = res.address;
+        prefillLocationForm({
+          ...detected,
+          name: authUser?.name || '',
+          phone: authUser?.phone || '',
+          lat: latitude,
+          lng: longitude,
+        });
+        const accNote = accuracy > 500
+          ? ` (GPS accuracy ~${Math.round(accuracy)}m — please double-check your street & pincode)`
+          : '';
+        setLocFormNotice(`<strong>Location detected!</strong>${accNote} Please verify or add your house/flat number &amp; landmark before confirming.`, 'success');
+        setGpsStatus('', '');
+        switchLocationTab('manual');
+      } catch (err) {
+        setGpsStatus(`${safeSanitize(err.message || 'Could not look up address.')} You can pin your spot on the map or enter manually.`, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="ph ph-crosshair"></i> Use My Current Location'; }
+      }
+    },
+    (err) => {
+      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="ph ph-crosshair"></i> Use My Current Location'; }
+      const reasons = {
+        1: 'Location permission was denied. You can select your location on the map or enter your address manually.',
+        2: 'Location information is currently unavailable. Please enter your address manually.',
+        3: 'GPS detection timed out. Please try again or enter your address manually.',
+      };
+      setGpsStatus(reasons[err.code] || 'Could not detect location. Please enter your address manually.', 'error');
+    },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+  );
+}
+
+function initLocationMap() {
+  const container = document.getElementById('locationMapCanvas');
+  if (!container) return;
+  if (typeof L === 'undefined') {
+    const prev = document.getElementById('mapAddressPreview');
+    if (prev) prev.textContent = 'Interactive map library is still loading. Please try again or enter your address manually.';
+    return;
+  }
+  const sel = getSelectedDeliveryAddress();
+  if (sel?.lat && sel?.lng) {
+    _mapSelectedCoords = { lat: Number(sel.lat), lng: Number(sel.lng) };
+  }
+  if (!_locationMap) {
+    _locationMap = L.map('locationMapCanvas', { zoomControl: true }).setView([_mapSelectedCoords.lat, _mapSelectedCoords.lng], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(_locationMap);
+
+    _locationMarker = L.marker([_mapSelectedCoords.lat, _mapSelectedCoords.lng], { draggable: true }).addTo(_locationMap);
+    _locationMarker.on('dragend', () => {
+      const ll = _locationMarker.getLatLng();
+      updateMapPin(ll.lat, ll.lng);
+    });
+    _locationMap.on('click', (e) => {
+      updateMapPin(e.latlng.lat, e.latlng.lng);
+    });
+  } else {
+    _locationMap.invalidateSize();
+  }
+}
+
+let _mapRevTimer = null;
+function updateMapPin(lat, lng) {
+  _mapSelectedCoords = { lat, lng };
+  if (_locationMarker) _locationMarker.setLatLng([lat, lng]);
+  const prev = document.getElementById('mapAddressPreview');
+  if (prev) prev.textContent = 'Looking up address for selected pin...';
+  clearTimeout(_mapRevTimer);
+  _mapRevTimer = setTimeout(async () => {
+    try {
+      const res = await apiFetch(`/location/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`, { timeoutMs: 9000 });
+      if (res.success && res.address) {
+        _mapLastAddress = { ...res.address, lat, lng };
+        if (prev) prev.innerHTML = `<strong>Selected:</strong> ${safeSanitize(res.address.displayName)}`;
+      }
+    } catch {
+      _mapLastAddress = { lat, lng };
+      if (prev) prev.textContent = `Pin set (${lat.toFixed(4)}, ${lng.toFixed(4)}). Tap Confirm to enter postal details.`;
+    }
+  }, 350);
+}
+
+async function searchMapLocation() {
+  const input = document.getElementById('mapSearchInput');
+  const resultsEl = document.getElementById('mapSearchResults');
+  const q = (input?.value || '').trim();
+  if (q.length < 3) { showToast('Enter at least 3 characters to search'); return; }
+  if (resultsEl) { resultsEl.style.display = 'block'; resultsEl.innerHTML = '<div style="padding:8px 10px;font-size:0.8rem;color:var(--text2)">Searching...</div>'; }
+  try {
+    const res = await apiFetch(`/location/search?q=${encodeURIComponent(q)}`, { timeoutMs: 9000 });
+    const list = res.results || [];
+    if (!list.length) {
+      if (resultsEl) resultsEl.innerHTML = '<div style="padding:8px 10px;font-size:0.8rem;color:var(--text2)">No matching places found in India.</div>';
+      return;
+    }
+    window._mapSearchCache = list;
+    if (resultsEl) {
+      resultsEl.innerHTML = list.map((item, i) =>
+        `<button type="button" class="map-search-result-btn" onclick="selectMapSearchResult(${i})">${safeSanitize(item.displayName)}</button>`
+      ).join('');
+    }
+  } catch (err) {
+    if (resultsEl) resultsEl.innerHTML = `<div style="padding:8px 10px;font-size:0.8rem;color:#C92A2A">${safeSanitize(err.message || 'Search unavailable')}</div>`;
+  }
+}
+
+function selectMapSearchResult(idx) {
+  const item = (window._mapSearchCache || [])[idx];
+  if (!item || !item.lat || !item.lng) return;
+  const resultsEl = document.getElementById('mapSearchResults');
+  if (resultsEl) resultsEl.style.display = 'none';
+  _mapLastAddress = item;
+  _mapSelectedCoords = { lat: item.lat, lng: item.lng };
+  if (_locationMap) _locationMap.setView([item.lat, item.lng], 15);
+  if (_locationMarker) _locationMarker.setLatLng([item.lat, item.lng]);
+  const prev = document.getElementById('mapAddressPreview');
+  if (prev) prev.innerHTML = `<strong>Selected:</strong> ${safeSanitize(item.displayName)}`;
+}
+
+async function confirmMapLocation() {
+  const btn = document.getElementById('confirmMapBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Resolving Address...'; }
+  try {
+    let resolved = _mapLastAddress;
+    if (!resolved || !resolved.city) {
+      const res = await apiFetch(`/location/reverse?lat=${encodeURIComponent(_mapSelectedCoords.lat)}&lng=${encodeURIComponent(_mapSelectedCoords.lng)}`, { timeoutMs: 9000 });
+      if (res.success && res.address) resolved = { ...res.address, ..._mapSelectedCoords };
+    }
+    prefillLocationForm({ ...(resolved || _mapSelectedCoords), name: authUser?.name || '', phone: authUser?.phone || '' });
+    setLocFormNotice('<strong>Map location selected!</strong> Please confirm or add your house/flat number &amp; landmark.', 'success');
+    switchLocationTab('manual');
+  } catch {
+    prefillLocationForm({ ..._mapSelectedCoords, name: authUser?.name || '', phone: authUser?.phone || '' });
+    setLocFormNotice('Please complete your delivery address details below.', '');
+    switchLocationTab('manual');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Confirm Map Location →'; }
+  }
+}
+
+function renderSavedAddressesInModal() {
+  const list = getAllSavedAddresses();
+  const html = list.length ? `
+    <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:var(--color-muted);margin-bottom:6px">Saved Addresses (${list.length})</div>
+    ${list.map((a, i) => `
+      <div class="saved-addr-item ${a.isDefault ? 'default' : ''}">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:700;font-size:0.86rem;color:var(--color-primary)">
+            ${safeSanitize(a.name || a.firstName || 'Saved Address')}
+            ${a.isDefault ? '<span style="font-size:0.65rem;background:rgba(201,150,43,0.2);color:#8A6108;padding:1px 6px;border-radius:999px;margin-left:4px">Default</span>' : ''}
+          </div>
+          <div style="font-size:0.78rem;color:var(--text2);margin-top:2px">
+            ${safeSanitize([a.house, a.street || a.line1, a.area, a.city, a.pincode].filter(Boolean).join(', '))}
+          </div>
+          <div class="saved-addr-actions">
+            <button type="button" class="primary" onclick="selectSavedModalAddress(${i})">Deliver Here</button>
+            <button type="button" onclick="editSavedModalAddress(${i})">Edit</button>
+            ${!a.isDefault && a._id ? `<button type="button" onclick="setDefaultSavedAddress('${a._id}')">Set Default</button>` : ''}
+            <button type="button" class="danger" onclick="deleteSavedModalAddress(${i})">Delete</button>
+          </div>
+        </div>
+      </div>`).join('')}` : '';
+
+  const el1 = document.getElementById('savedAddressesModalList');
+  if (el1) el1.innerHTML = html;
+  const el2 = document.getElementById('gpsSavedQuickList');
+  if (el2) el2.innerHTML = html;
+}
+
+function selectSavedModalAddress(idx) {
+  const addr = getAllSavedAddresses()[idx];
+  if (!addr) return;
+  setSelectedDeliveryAddress(addr);
+  closeLocationModal();
+  if (_currentPage === 'checkout') renderCheckout();
+  showToast('Delivery location updated!');
+}
+
+function editSavedModalAddress(idx) {
+  const addr = getAllSavedAddresses()[idx];
+  if (!addr) return;
+  prefillLocationForm(addr);
+  setLocFormNotice('Editing saved address. Click Confirm & Deliver Here to save changes.', '');
+  switchLocationTab('manual');
+}
+
+async function setDefaultSavedAddress(addressId) {
+  if (!authToken || !addressId) return;
+  try {
+    const res = await apiFetch(`/users/addresses/${encodeURIComponent(addressId)}/default`, { method: 'PATCH' });
+    if (res.success) {
+      _accountAddresses = res.addresses || [];
+      renderSavedAddressesInModal();
+      showToast('Default address updated!');
+    }
+  } catch (err) {
+    showToast(err.message || 'Could not update default address');
+  }
+}
+
+async function deleteSavedModalAddress(idx) {
+  const list = getAllSavedAddresses();
+  const target = list[idx];
+  if (!target) return;
+  if (authToken && target._id) {
+    try {
+      const res = await apiFetch(`/users/addresses/${encodeURIComponent(target._id)}`, { method: 'DELETE' });
+      if (res.success) {
+        _accountAddresses = res.addresses || [];
+        renderSavedAddressesInModal();
+        showToast('Address deleted');
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not delete address');
+    }
+  } else {
+    removeSavedAddress(idx);
+    renderSavedAddressesInModal();
+  }
+}
+
+async function submitLocationAddress(e) {
+  e.preventDefault();
+  setLocFormNotice('', '');
+  const editId   = document.getElementById('loc-edit-id')?.value.trim();
+  const name     = document.getElementById('loc-name')?.value.trim();
+  const phone    = document.getElementById('loc-phone')?.value.replace(/\D/g, '').slice(-10);
+  const house    = document.getElementById('loc-house')?.value.trim();
+  const street   = document.getElementById('loc-street')?.value.trim();
+  const area     = document.getElementById('loc-area')?.value.trim();
+  const landmark = document.getElementById('loc-landmark')?.value.trim();
+  const city     = document.getElementById('loc-city')?.value.trim();
+  const pincode  = document.getElementById('loc-pincode')?.value.replace(/\D/g, '');
+  const state    = document.getElementById('loc-state')?.value;
+  const lat      = document.getElementById('loc-lat')?.value;
+  const lng      = document.getElementById('loc-lng')?.value;
+  const shouldSave = Boolean(document.getElementById('loc-save-chk')?.checked);
+  const isDefault  = Boolean(document.getElementById('loc-default-chk')?.checked);
+
+  if (!name) return setLocFormNotice('Please enter your full name.', 'error');
+  if (!/^\d{10}$/.test(phone)) return setLocFormNotice('Please enter a valid 10-digit Indian mobile number.', 'error');
+  if (!house && !street) return setLocFormNotice('Please enter your house/flat number and street.', 'error');
+  if (!city) return setLocFormNotice('Please enter your city.', 'error');
+  if (!/^\d{6}$/.test(pincode)) return setLocFormNotice('Please enter a valid 6-digit Indian pincode.', 'error');
+
+  const payload = {
+    name,
+    firstName: name.split(' ')[0],
+    lastName: name.split(' ').slice(1).join(' '),
+    phone,
+    email: authUser?.email || '',
+    house,
+    street: street || house,
+    line1: [house, street].filter(Boolean).join(', '),
+    area,
+    landmark,
+    line2: [area, landmark].filter(Boolean).join(', '),
+    city,
+    state,
+    pincode,
+    lat: lat ? Number(lat) : null,
+    lng: lng ? Number(lng) : null,
+    isDefault,
+  };
+
+  const btn = document.getElementById('saveLocSubmitBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Saving...'; }
+  try {
+    if (shouldSave && authToken) {
+      const url = editId ? `/users/addresses/${encodeURIComponent(editId)}` : '/users/addresses';
+      const method = editId ? 'PUT' : 'POST';
+      const res = await apiFetch(url, { method, body: JSON.stringify(payload) });
+      if (res.success && res.addresses) {
+        _accountAddresses = res.addresses;
+      }
+    } else if (shouldSave) {
+      saveAddressToLocal(payload);
+    }
+    setSelectedDeliveryAddress(payload);
+    closeLocationModal();
+    if (_currentPage === 'checkout') renderCheckout();
+    if (_currentPage === 'account') renderAccount();
+    showToast(`Delivering to ${city} (${pincode})`);
+  } catch (err) {
+    setLocFormNotice(err.message || 'Could not save address. Please check your details.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Confirm & Deliver Here'; }
+  }
+}
+
+// ============================================================
+// SMART SEARCH (Debounced Suggestions, Recent & Popular)
+// ============================================================
+let _smartSearchTimer = null;
+
+function getRecentSearches() {
+  try { return JSON.parse(localStorage.getItem('swamy_recent_searches') || '[]'); }
+  catch { return []; }
+}
+
+function saveRecentSearch(q) {
+  const clean = String(q || '').trim();
+  if (clean.length < 2) return;
+  let list = getRecentSearches().filter(x => x.toLowerCase() !== clean.toLowerCase());
+  list.unshift(clean);
+  localStorage.setItem('swamy_recent_searches', JSON.stringify(list.slice(0, 5)));
+}
+
+function renderPopularSearchChips() {
+  const row = document.getElementById('popularSearchRow');
+  if (!row) return;
+  const chips = [
+    ...CATEGORIES.slice(0, 3).map(c => c.name),
+    ...allProducts.slice(0, 4).map(p => p.name),
+  ];
+  const unique = [...new Set(chips.filter(Boolean))].slice(0, 6);
+  if (!unique.length) {
+    row.style.display = 'none';
+    return;
+  }
+  row.style.display = 'flex';
+  row.innerHTML = `<span class="pop-chip-label">Popular:</span>` + unique.map(term =>
+    `<button type="button" class="pop-chip" onclick="applyPopularSearch('${safeSanitize(term).replace(/'/g, "\\'")}')">${safeSanitize(term)}</button>`
+  ).join('');
+}
+
+function applyPopularSearch(term) {
+  const input = document.getElementById('homeSearchInput');
+  if (input) input.value = term;
+  saveRecentSearch(term);
+  closeSmartSearchDropdown();
+  _pendingSearchQuery = term;
+  navigate('shop');
+}
+
+function clearSmartSearch() {
+  const input = document.getElementById('homeSearchInput');
+  const clearBtn = document.getElementById('homeSearchClear');
+  if (input) { input.value = ''; input.focus(); }
+  if (clearBtn) clearBtn.style.display = 'none';
+  renderSmartSearchDropdown('');
+}
+
+function openSmartSearchDropdown() {
+  const q = document.getElementById('homeSearchInput')?.value || '';
+  renderSmartSearchDropdown(q);
+}
+
+function closeSmartSearchDropdown() {
+  document.getElementById('smartSearchDropdown')?.classList.remove('open');
+}
+
+function handleSmartSearchInput(val) {
+  const clearBtn = document.getElementById('homeSearchClear');
+  if (clearBtn) clearBtn.style.display = val.trim() ? 'flex' : 'none';
+  clearTimeout(_smartSearchTimer);
+  const dd = document.getElementById('smartSearchDropdown');
+  if (dd && val.trim() && !allProducts.length) {
+    dd.classList.add('open');
+    dd.innerHTML = '<div class="skeleton-body"><div class="skeleton skeleton-line" style="width:70%"></div><div class="skeleton skeleton-line" style="width:50%"></div></div>';
+  }
+  _smartSearchTimer = setTimeout(() => renderSmartSearchDropdown(val), 180);
+}
+
+function renderSmartSearchDropdown(rawQuery) {
+  const dd = document.getElementById('smartSearchDropdown');
+  if (!dd) return;
+  const q = String(rawQuery || '').trim().toLowerCase();
+
+  if (!q) {
+    const recents = getRecentSearches();
+    const popCats = CATEGORIES.slice(0, 5).map(c => c.name);
+    if (!recents.length && !popCats.length) {
+      dd.classList.remove('open');
+      return;
+    }
+    dd.classList.add('open');
+    dd.innerHTML = `
+      ${recents.length ? `<div class="ssd-heading">Recent Searches</div><div class="ssd-chips">${recents.map(r => `<button type="button" class="ssd-chip" onclick="applyPopularSearch('${safeSanitize(r).replace(/'/g, "\\'")}')"><i class="ph ph-clock-counter-clockwise"></i> ${safeSanitize(r)}</button>`).join('')}</div>` : ''}
+      ${popCats.length ? `<div class="ssd-heading">Browse Categories</div><div class="ssd-chips">${popCats.map(c => `<button type="button" class="ssd-chip" onclick="closeSmartSearchDropdown();filterByCategory('${safeSanitize(c).replace(/'/g, "\\'")}')">${safeSanitize(c)}</button>`).join('')}</div>` : ''}`;
+    return;
+  }
+
+  const matchedCats = CATEGORIES.filter(c => (c.name || '').toLowerCase().includes(q)).slice(0, 3);
+  const matchedProds = allProducts.filter(p =>
+    (p.name || '').toLowerCase().includes(q) ||
+    (p.category || '').toLowerCase().includes(q) ||
+    (p.description || '').toLowerCase().includes(q)
+  ).slice(0, 5);
+
+  dd.classList.add('open');
+  if (!matchedCats.length && !matchedProds.length) {
+    dd.innerHTML = `<div style="padding:1rem;text-align:center;color:var(--text2);font-size:0.86rem"><i class="ph ph-magnifying-glass" style="font-size:1.3rem;display:block;margin-bottom:4px;color:var(--color-muted)"></i>No snacks found matching "<strong>${safeSanitize(rawQuery)}</strong>". Try "mixture" or "chips".</div>`;
+    return;
+  }
+
+  dd.innerHTML = `
+    ${matchedCats.length ? `<div class="ssd-heading">Categories</div><div class="ssd-chips">${matchedCats.map(c => `<button type="button" class="ssd-chip" onclick="closeSmartSearchDropdown();filterByCategory('${safeSanitize(c.name).replace(/'/g, "\\'")}')">${safeSanitize(c.name)}</button>`).join('')}</div>` : ''}
+    ${matchedProds.length ? `<div class="ssd-heading">Products</div>${matchedProds.map(p => {
+      const pid = getProductId(p);
+      const price250 = getPriceByWeight(getProductPricePerKg(p), 250);
+      return `<button type="button" class="ssd-item" onclick="saveRecentSearch('${safeSanitize(rawQuery).replace(/'/g, "\\'")}');closeSmartSearchDropdown();openProduct('${pid}')">
+        ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" class="ssd-thumb" loading="lazy"/>` : `<div class="ssd-thumb" style="display:flex;align-items:center;justify-content:center"><i class="ph ph-popcorn"></i></div>`}
+        <div class="ssd-info">
+          <div class="ssd-name">${safeSanitize(p.name)}</div>
+          <div class="ssd-meta">${safeSanitize(p.category || 'Snacks')} · 250g</div>
+        </div>
+        <div class="ssd-price">₹${price250}</div>
+      </button>`;
+    }).join('')}` : ''}`;
+}
+
+document.addEventListener('click', (e) => {
+  const wrap = document.getElementById('smartSearchWrap');
+  if (wrap && !wrap.contains(e.target)) closeSmartSearchDropdown();
+});
+
+// Boot location UI & saved account addresses (NEVER auto-requests GPS)
+updateLocationHeaderUI();
+if (authToken) syncAccountAddresses();
+const _initSelAddr = getSelectedDeliveryAddress();
+if (_initSelAddr?.pincode && /^\d{6}$/.test(String(_initSelAddr.pincode))) {
+  checkHeaderServiceability(_initSelAddr.pincode);
+}
+
+// Apply initial hash route ONLY after all modules & constants are initialized
+applyHashRoute(window.location.hash, true);

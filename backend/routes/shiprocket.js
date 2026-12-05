@@ -11,6 +11,7 @@ const {
   syncOrderToShiprocket,
   refreshOrderShipmentStatus,
   mapShiprocketStatusToOrderStatus,
+  checkPincodeServiceability,
 } = require('../services/shiprocket');
 const { sendOrderStatusPush } = require('../services/push');
 
@@ -23,36 +24,41 @@ function safeEqual(a, b) {
 
 // ── POST /api/shiprocket/check-delivery ──────────────────────
 router.post('/check-delivery', async (req, res) => {
-  const { pincode, weight = 0.5 } = req.body;
+  const { pincode, weight = 0.5 } = req.body || {};
   if (!pincode || !/^\d{6}$/.test(String(pincode).trim())) {
     return res.status(400).json({ success: false, message: 'Valid 6-digit pincode is required' });
   }
 
   try {
-    const token = await getSRToken();
-    const r = await axios.get(`${SHIPROCKET_BASE}/courier/serviceability/`, {
-      params: {
-        pickup_postcode:   process.env.BAKERY_PINCODE || '629802',
-        delivery_postcode: String(pincode).trim(),
-        weight,
-        cod: 1,
-      },
-      headers: { Authorization: `Bearer ${token}` },
-    });
-
-    const couriers = (r.data?.data?.available_courier_companies || []).map(c => ({
-      id:            c.courier_company_id,
-      name:          c.courier_name,
-      estimatedDays: c.estimated_delivery_days,
-      codCharge:     c.cod_charges,
-      freightCharge: c.freight_charge,
-      rating:        c.rating,
-    }));
-
-    res.json({ success: true, pincode, deliveryAvailable: couriers.length > 0, couriers });
+    const result = await checkPincodeServiceability(pincode, weight);
+    res.json({ success: true, ...result });
   } catch (err) {
     console.error('Shiprocket check-delivery error:', err.response?.data || err.message);
-    res.status(502).json({ success: false, message: err.message });
+    res.status(err.statusCode || 502).json({
+      success: false,
+      deliveryAvailable: null,
+      message: 'Could not verify courier serviceability right now. Please try again shortly.',
+    });
+  }
+});
+
+// ── GET /api/shiprocket/serviceability?pincode=XXXXXX ────────
+router.get('/serviceability', async (req, res) => {
+  const { pincode, weight = 0.5 } = req.query || {};
+  if (!pincode || !/^\d{6}$/.test(String(pincode).trim())) {
+    return res.status(400).json({ success: false, message: 'Valid 6-digit pincode is required' });
+  }
+
+  try {
+    const result = await checkPincodeServiceability(pincode, weight);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Shiprocket serviceability error:', err.response?.data || err.message);
+    res.status(err.statusCode || 502).json({
+      success: false,
+      deliveryAvailable: null,
+      message: 'Could not verify courier serviceability right now. Please try again shortly.',
+    });
   }
 });
 

@@ -68,6 +68,16 @@ describe('Pricing & Weight Unit Tests', () => {
     assert.equal(getPriceByWeight(400, 750), 300);
     assert.equal(getPriceByWeight(400, 1000), 400);
   });
+
+  it('enforces single-selection weight state without duplicate card IDs in frontend/app.js', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const appJs = fs.readFileSync(path.join(__dirname, '../../frontend/app.js'), 'utf8');
+    assert.equal(appJs.includes('id="card-${pid}"'), false, 'Duplicate card IDs must not exist');
+    assert.ok(appJs.includes('data-product-id="${pid}"'), 'Cards must use data-product-id');
+    assert.ok(appJs.includes('aria-pressed'), 'Weight buttons must set aria-pressed');
+    assert.ok(appJs.includes('syncProductCardUI'), 'Weight selection must sync all card instances');
+  });
 });
 
 describe('API Security, Validation & Static Asset Tests', () => {
@@ -375,5 +385,1040 @@ describe('Razorpay Test/Live Config & Signature Tests', () => {
     const whSig = crypto.createHmac('sha256', webhookSecret).update(body).digest('hex');
     assert.equal(verifyWebhookSignature(body, whSig), true);
     assert.equal(verifyWebhookSignature(body, 'bad'), false);
+  });
+});
+
+describe('Checkout, COD Removal & Reconciliation Tests', () => {
+  let cServer;
+  let cBaseUrl;
+
+  function cReq(method, path, body = null) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(path, cBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {},
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  before(() => new Promise((resolve) => {
+    cServer = app.listen(0, () => {
+      cBaseUrl = `http://127.0.0.1:${cServer.address().port}`;
+      resolve();
+    });
+  }));
+
+  after(() => new Promise((resolve) => {
+    cServer.close(resolve);
+  }));
+
+  it('rejects unsupported COD requests on both /api/payments/create-order and /api/orders', async () => {
+    const validAddr = {
+      firstName: 'Karthick',
+      phone: '9876543210',
+      email: 'test@example.com',
+      line1: '12 Main Street',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      pincode: '600001',
+    };
+
+    const codPay = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items: [{ id: '507f1f77bcf86cd799439011', qty: 1, weight: 250 }], address: validAddr, paymentMethod: 'cod' },
+    });
+    assert.equal(codPay.status, 400);
+    assert.match(codPay.body.message, /COD|Razorpay/i);
+
+    const codOrder = await cReq('POST', '/api/orders', {
+      items: [{ id: '507f1f77bcf86cd799439011', qty: 1, weight: 250 }],
+      address: validAddr,
+      payment: { method: 'cod' },
+    });
+    assert.ok([400, 503].includes(codOrder.status));
+    if (codOrder.status === 400) {
+      assert.match(codOrder.body.message, /COD|Razorpay/i);
+    }
+
+    const directOrder = await cReq('POST', '/api/orders', {
+      items: [{ id: '507f1f77bcf86cd799439011', qty: 1, weight: 250 }],
+      address: validAddr,
+      payment: { method: 'online' },
+    });
+    assert.ok([400, 503].includes(directOrder.status));
+  });
+
+  it('validates missing customer info, invalid phone, email, address, and pincode on checkout', async () => {
+    const items = [{ id: '507f1f77bcf86cd799439011', qty: 1, weight: 250 }];
+
+    const noName = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items, address: { phone: '9876543210', email: 'a@b.com', line1: '1 St', pincode: '600001' } },
+    });
+    assert.equal(noName.status, 400);
+
+    const badPhone = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items, address: { firstName: 'Test', phone: '123', email: 'a@b.com', line1: '1 St', pincode: '600001' } },
+    });
+    assert.equal(badPhone.status, 400);
+
+    const badEmail = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items, address: { firstName: 'Test', phone: '9876543210', email: 'not-email', line1: '1 St', pincode: '600001' } },
+    });
+    assert.equal(badEmail.status, 400);
+
+    const noLine1 = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items, address: { firstName: 'Test', phone: '9876543210', email: 'a@b.com', pincode: '600001' } },
+    });
+    assert.equal(noLine1.status, 400);
+
+    const badPin = await cReq('POST', '/api/payments/create-order', {
+      orderData: { items, address: { firstName: 'Test', phone: '9876543210', email: 'a@b.com', line1: '1 St', pincode: '123' } },
+    });
+    assert.equal(badPin.status, 400);
+  });
+
+  it('validates reconcile-session and coupon validate payloads', async () => {
+    const recEmpty = await cReq('POST', '/api/payments/reconcile-session', {});
+    assert.ok([400, 503].includes(recEmpty.status));
+
+    const couponEmpty = await cReq('POST', '/api/coupons/validate', { code: '', subtotal: 500 });
+    assert.ok([400, 503].includes(couponEmpty.status));
+  });
+
+  it('validates location geocoding, Shiprocket serviceability, and saved address auth', async () => {
+    const badRev = await cReq('GET', '/api/location/reverse?lat=abc&lng=77');
+    assert.equal(badRev.status, 400);
+
+    const shortSearch = await cReq('GET', '/api/location/search?q=ab');
+    assert.equal(shortSearch.status, 400);
+
+    const badPinGet = await cReq('GET', '/api/shiprocket/serviceability?pincode=123');
+    assert.equal(badPinGet.status, 400);
+
+    const badPinPost = await cReq('POST', '/api/shiprocket/check-delivery', { pincode: 'abc' });
+    assert.equal(badPinPost.status, 400);
+
+    const noAuthAddrs = await cReq('GET', '/api/users/addresses');
+    assert.equal(noAuthAddrs.status, 401);
+
+    const noAuthPostAddr = await cReq('POST', '/api/users/addresses', { name: 'Test', phone: '9876543210', street: 'Main', city: 'Chennai', state: 'Tamil Nadu', pincode: '600001' });
+    assert.equal(noAuthPostAddr.status, 401);
+
+    const noAuthDelAddr = await cReq('DELETE', '/api/users/addresses/507f1f77bcf86cd799439011');
+    assert.equal(noAuthDelAddr.status, 401);
+  });
+
+  it('normalizes transactional/promotional push preferences independently and validates push preference routes', async () => {
+    const { normalizeNotificationPrefs } = require('../services/push');
+
+    const defaults = normalizeNotificationPrefs({});
+    assert.equal(defaults.orderOptIn, true);
+    assert.equal(defaults.promoOptIn, false);
+    assert.equal(defaults.preferences.transactional.orderConfirmed, true);
+    assert.equal(defaults.preferences.promotional.newOffers, false);
+
+    // Disabling all promotional alerts must NOT disable transactional order updates
+    const noPromo = normalizeNotificationPrefs({
+      transactional: { orderConfirmed: true, orderShipped: true, outForDelivery: true, orderDelivered: true },
+      promotional: { newOffers: false, festivalDiscounts: false, newProducts: false, specialCoupons: false },
+    });
+    assert.equal(noPromo.orderOptIn, true);
+    assert.equal(noPromo.promoOptIn, false);
+
+    // Enabling one promotional preference sets promoOptIn=true
+    const withPromo = normalizeNotificationPrefs({
+      promotional: { newOffers: true },
+    });
+    assert.equal(withPromo.promoOptIn, true);
+    assert.equal(withPromo.orderOptIn, true);
+
+    const badPref = await cReq('PUT', '/api/push/preferences', {});
+    assert.ok([400, 503].includes(badPref.status));
+
+    const badUnsub = await cReq('POST', '/api/push/unsubscribe', {});
+    assert.ok([400, 503].includes(badUnsub.status));
+  });
+});
+
+describe('Account Recovery, OTP Security & Password Change Tests', () => {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const { setEmailTransportForTest } = require('../services/email');
+  let pServer;
+  let pBaseUrl;
+
+  function pReq(method, path, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(path, pBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      pServer = app.listen(0, () => {
+        pBaseUrl = `http://127.0.0.1:${pServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    setEmailTransportForTest(null);
+    await new Promise((resolve) => pServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('validates forgot-password, verify-reset-otp, and reset-password inputs', async () => {
+    const badEmail = await pReq('POST', '/api/users/forgot-password', { email: 'not-an-email' });
+    assert.ok([400, 503].includes(badEmail.status));
+
+    const badOtp = await pReq('POST', '/api/users/verify-reset-otp', { email: 'a@b.com', otp: '123' });
+    assert.ok([400, 503].includes(badOtp.status));
+
+    const weakReset = await pReq('POST', '/api/users/reset-password', {
+      email: 'a@b.com',
+      resetToken: 'tok',
+      newPassword: 'Password123',
+      confirmPassword: 'Password123',
+    });
+    assert.ok([400, 503].includes(weakReset.status));
+
+    const mismatchReset = await pReq('POST', '/api/users/reset-password', {
+      email: 'a@b.com',
+      resetToken: 'tok',
+      newPassword: 'StrongPass#99',
+      confirmPassword: 'DifferentPass#99',
+    });
+    assert.ok([400, 503].includes(mismatchReset.status));
+  });
+
+  it('executes full OTP recovery, email failure handling, reset, change-password, and JWT invalidation', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+    const testEmail = `pwtest_${Date.now()}@example.com`;
+    const initialPass = 'InitialPass#1';
+    const resetPass = 'ResetStrong#2';
+    const changedPass = 'ChangedStrong#3';
+    const sentEmails = [];
+
+    try {
+      // 1. Register test user
+      const reg = await pReq('POST', '/api/users/register', {
+        name: 'PW Security Test',
+        email: testEmail,
+        phone: '9876543210',
+        password: initialPass,
+      });
+      assert.equal(reg.status, 201);
+      const tokenV0 = reg.body.token;
+
+      // 2. Unregistered email returns generic 200 without sending mail
+      setEmailTransportForTest(async (msg) => { sentEmails.push(msg); return { sent: true }; });
+      const unreg = await pReq('POST', '/api/users/forgot-password', { email: 'nobody_never_exists@example.com' });
+      assert.equal(unreg.status, 200);
+      assert.match(unreg.body.message, /If an account exists/i);
+      assert.equal(sentEmails.length, 0);
+
+      // 3. Email delivery failure returns 503 and does not claim OTP sent
+      setEmailTransportForTest(async () => ({ sent: false, error: 'SMTP down' }));
+      const failMail = await pReq('POST', '/api/users/forgot-password', { email: testEmail });
+      assert.equal(failMail.status, 503);
+
+      // 4. Valid registered email sends 6-digit OTP (stored hashed, never plain)
+      setEmailTransportForTest(async (msg) => { sentEmails.push(msg); return { sent: true }; });
+      const reqOtp = await pReq('POST', '/api/users/forgot-password', { email: testEmail });
+      assert.equal(reqOtp.status, 200);
+      assert.equal(sentEmails.length, 1);
+      const otpMatch = sentEmails[0].text.match(/\b(\d{6})\b/);
+      assert.ok(otpMatch, '6-digit OTP should be present in email text');
+      const validOtp = otpMatch[1];
+
+      const userDoc = await User.findOne({ email: testEmail }).lean();
+      assert.ok(userDoc.passwordReset.otpHash);
+      assert.notEqual(userDoc.passwordReset.otpHash, validOtp);
+
+      // 5. Resend cooldown enforced (429 within 60s)
+      const resendEarly = await pReq('POST', '/api/users/forgot-password', { email: testEmail });
+      assert.equal(resendEarly.status, 429);
+
+      // 6. Wrong OTP rejected
+      const wrongOtp = await pReq('POST', '/api/users/verify-reset-otp', { email: testEmail, otp: validOtp === '000000' ? '111111' : '000000' });
+      assert.equal(wrongOtp.status, 400);
+
+      // 7. Valid OTP verified -> issues single-use resetToken
+      const verifyOk = await pReq('POST', '/api/users/verify-reset-otp', { email: testEmail, otp: validOtp });
+      assert.equal(verifyOk.status, 200);
+      assert.ok(verifyOk.body.resetToken);
+      const resetToken = verifyOk.body.resetToken;
+
+      // 8. Reusing the same OTP fails
+      const reuseOtp = await pReq('POST', '/api/users/verify-reset-otp', { email: testEmail, otp: validOtp });
+      assert.equal(reuseOtp.status, 400);
+
+      // 9. Reset password with valid resetToken succeeds
+      const resetOk = await pReq('POST', '/api/users/reset-password', {
+        email: testEmail,
+        resetToken,
+        newPassword: resetPass,
+        confirmPassword: resetPass,
+      });
+      assert.equal(resetOk.status, 200);
+
+      // 10. Reusing resetToken fails
+      const reuseTok = await pReq('POST', '/api/users/reset-password', {
+        email: testEmail,
+        resetToken,
+        newPassword: changedPass,
+        confirmPassword: changedPass,
+      });
+      assert.equal(reuseTok.status, 400);
+
+      // 11. Old JWT (tokenV0) is invalidated after reset
+      const oldJwtCheck = await pReq('GET', '/api/users/addresses', null, { Authorization: `Bearer ${tokenV0}` });
+      assert.equal(oldJwtCheck.status, 401);
+
+      // 12. Login with old password fails, login with new password succeeds
+      const oldLogin = await pReq('POST', '/api/users/login', { email: testEmail, password: initialPass });
+      assert.equal(oldLogin.status, 401);
+      const newLogin = await pReq('POST', '/api/users/login', { email: testEmail, password: resetPass });
+      assert.equal(newLogin.status, 200);
+      const tokenV1 = newLogin.body.token;
+
+      // 13. Change Password: wrong current -> 401, same password -> 400, valid -> 200 & invalidates tokenV1
+      const wrongCur = await pReq('POST', '/api/users/change-password', {
+        currentPassword: 'WrongPassword#9',
+        newPassword: changedPass,
+        confirmPassword: changedPass,
+      }, { Authorization: `Bearer ${tokenV1}` });
+      assert.equal(wrongCur.status, 401);
+
+      const sameCur = await pReq('POST', '/api/users/change-password', {
+        currentPassword: resetPass,
+        newPassword: resetPass,
+        confirmPassword: resetPass,
+      }, { Authorization: `Bearer ${tokenV1}` });
+      assert.equal(sameCur.status, 400);
+
+      const changeOk = await pReq('POST', '/api/users/change-password', {
+        currentPassword: resetPass,
+        newPassword: changedPass,
+        confirmPassword: changedPass,
+      }, { Authorization: `Bearer ${tokenV1}` });
+      assert.equal(changeOk.status, 200);
+
+      const invalidatedV1 = await pReq('GET', '/api/users/addresses', null, { Authorization: `Bearer ${tokenV1}` });
+      assert.equal(invalidatedV1.status, 401);
+
+      const finalLogin = await pReq('POST', '/api/users/login', { email: testEmail, password: changedPass });
+      assert.equal(finalLogin.status, 200);
+    } finally {
+      await User.deleteOne({ email: testEmail }).catch(() => {});
+    }
+  });
+});
+
+describe('Payment-First Order Processing & Race Condition Tests', () => {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const Product = require('../models/Product');
+  const Order = require('../models/Order');
+  const PaymentSession = require('../models/PaymentSession');
+  const { finalizePaidSession } = require('../services/orderFinalizer');
+  let pfServer;
+  let pfBaseUrl;
+
+  function pfReq(method, path, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(path, pfBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  function signWebhookPayload(payloadObj) {
+    const raw = JSON.stringify(payloadObj);
+    const { webhookSecret } = getRazorpayConfig();
+    return crypto.createHmac('sha256', webhookSecret).update(raw).digest('hex');
+  }
+
+  function signPayment(rzpOrderId, rzpPaymentId) {
+    const { keySecret } = getRazorpayConfig();
+    return crypto.createHmac('sha256', keySecret).update(`${rzpOrderId}|${rzpPaymentId}`).digest('hex');
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      pfServer = app.listen(0, () => {
+        pfBaseUrl = `http://127.0.0.1:${pfServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    await new Promise((resolve) => pfServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('enforces admin RBAC on GET /api/payments/sessions', async () => {
+    const userTok = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'u@example.com', role: 'user' }, process.env.JWT_SECRET);
+    const noAuth = await pfReq('GET', '/api/payments/sessions');
+    assert.equal(noAuth.status, 401);
+
+    const asUser = await pfReq('GET', '/api/payments/sessions', null, { Authorization: `Bearer ${userTok}` });
+    assert.equal(asUser.status, 403);
+  });
+
+  it('enforces payment-first lifecycle: unpaid/failed/invalid sessions never create Orders, verified payment creates 1 Order, concurrent callbacks are idempotent', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const ts = Date.now();
+    const custEmail = `pf_cust_${ts}@example.com`;
+    const adminEmail = `pf_admin_${ts}@example.com`;
+    let custUser = null;
+    let adminUser = null;
+    let testProduct = null;
+    const createdSessionIds = [];
+    const createdOrderIds = [];
+
+    try {
+      // Seed isolated test customer, admin, and product
+      custUser = await User.create({
+        name: 'PF Customer',
+        email: custEmail,
+        phone: '9876543210',
+        password: 'HashedPassword#1',
+        role: 'user',
+      });
+      adminUser = await User.create({
+        name: 'PF Admin',
+        email: adminEmail,
+        phone: '9876543211',
+        password: 'HashedPassword#1',
+        role: 'admin',
+      });
+      testProduct = await Product.create({
+        name: `PF Test Murukku ${ts}`,
+        price: 400,
+        stock: 20,
+        active: true,
+        category: 'Savouries',
+      });
+
+      const custToken = jwt.sign({ id: custUser._id.toString(), email: custEmail, role: 'user', tv: 0 }, process.env.JWT_SECRET);
+      const adminToken = jwt.sign({ id: adminUser._id.toString(), email: adminEmail, role: 'admin', tv: 0 }, process.env.JWT_SECRET);
+
+      const baseAddress = {
+        firstName: 'PF',
+        lastName: 'Customer',
+        phone: '9876543210',
+        email: custEmail,
+        line1: '12 Bakery Lane',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        pincode: '600001',
+      };
+
+      // 1. Create an unpaid PaymentSession (simulating Pay Now before payment completion)
+      const rzpOrderUnpaid = `order_pf_unpaid_${ts}`;
+      const unpaidSession = await PaymentSession.create({
+        sessionId: `PAY-UNPAID-${ts}`,
+        idempotencyKey: `idem_unpaid_${ts}`,
+        razorpayOrderId: rzpOrderUnpaid,
+        userId: custUser._id,
+        items: [{ id: testProduct._id.toString(), name: testProduct.name, price: 200, weight: '500g', weightGrams: 500, qty: 2 }],
+        address: baseAddress,
+        subtotal: 400,
+        discount: 0,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+      });
+      createdSessionIds.push(unpaidSession.sessionId);
+
+      // Verify unpaid session does NOT exist in Order collection, Admin /orders/all, or Customer /orders/my-orders
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrderUnpaid }), 0);
+
+      const adminOrdersBefore = await pfReq('GET', '/api/orders/all', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(adminOrdersBefore.status, 200);
+      assert.equal(adminOrdersBefore.body.orders.some(o => o.payment?.razorpay_order_id === rzpOrderUnpaid), false);
+
+      const custOrdersBefore = await pfReq('GET', '/api/orders/my-orders', null, { Authorization: `Bearer ${custToken}` });
+      assert.equal(custOrdersBefore.status, 200);
+      assert.equal(custOrdersBefore.body.orders.length, 0);
+
+      // Admin CAN inspect payment sessions separately via /api/payments/sessions
+      const adminSessions = await pfReq('GET', '/api/payments/sessions', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(adminSessions.status, 200);
+      assert.ok(adminSessions.body.sessions.some(s => s.sessionId === unpaidSession.sessionId));
+
+      // 2. Payment failed webhook marks PaymentSession failed, creates 0 Orders, does NOT deduct stock
+      const failPayload = {
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: `pay_pf_fail_${ts}`,
+              order_id: rzpOrderUnpaid,
+              error_description: 'Insufficient funds',
+            },
+          },
+        },
+      };
+      const failWh = await pfReq('POST', '/api/payments/webhook', failPayload, {
+        'x-razorpay-signature': signWebhookPayload(failPayload),
+      });
+      assert.equal(failWh.status, 200);
+      const updatedUnpaid = await PaymentSession.findOne({ sessionId: unpaidSession.sessionId }).lean();
+      assert.equal(updatedUnpaid.status, 'failed');
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrderUnpaid }), 0);
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 20);
+
+      // 3. Invalid HMAC signature, amount mismatch, and non-INR currency are rejected and create 0 Orders
+      const rzpOrderPaid = `order_pf_paid_${ts}`;
+      const rzpPayId = `pay_pf_paid_${ts}`;
+      const paidSession = await PaymentSession.create({
+        sessionId: `PAY-PAID-${ts}`,
+        idempotencyKey: `idem_paid_${ts}`,
+        razorpayOrderId: rzpOrderPaid,
+        userId: custUser._id,
+        items: [{ id: testProduct._id.toString(), name: testProduct.name, price: 200, weight: '500g', weightGrams: 500, qty: 2 }],
+        address: baseAddress,
+        subtotal: 400,
+        discount: 0,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+      });
+      createdSessionIds.push(paidSession.sessionId);
+
+      const badSigRes = await pfReq('POST', '/api/orders', {
+        sessionId: paidSession.sessionId,
+        payment: { method: 'online', razorpay_order_id: rzpOrderPaid, razorpay_payment_id: rzpPayId, razorpay_signature: 'invalid_sig' },
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(badSigRes.status, 400);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrderPaid }), 0);
+
+      // Amount mismatch in webhook (300 INR instead of 400 INR)
+      const wrongAmtPayload = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: rzpPayId, order_id: rzpOrderPaid, amount: 30000, currency: 'INR' } } },
+      };
+      const wrongAmtWh = await pfReq('POST', '/api/payments/webhook', wrongAmtPayload, {
+        'x-razorpay-signature': signWebhookPayload(wrongAmtPayload),
+      });
+      assert.equal(wrongAmtWh.status, 400);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrderPaid }), 0);
+
+      // Currency mismatch in webhook (USD instead of INR)
+      const wrongCurPayload = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: rzpPayId, order_id: rzpOrderPaid, amount: 40000, currency: 'USD' } } },
+      };
+      const wrongCurWh = await pfReq('POST', '/api/payments/webhook', wrongCurPayload, {
+        'x-razorpay-signature': signWebhookPayload(wrongCurPayload),
+      });
+      assert.equal(wrongCurWh.status, 400);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrderPaid }), 0);
+
+      // 4. Concurrent frontend verification + duplicate payment.captured webhooks -> EXACTLY 1 Order & stock deducted ONCE
+      const validSig = signPayment(rzpOrderPaid, rzpPayId);
+      const validWhPayload = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: rzpPayId, order_id: rzpOrderPaid, amount: 40000, currency: 'INR' } } },
+      };
+      const validWhSig = signWebhookPayload(validWhPayload);
+
+      const [r1, r2, r3, r4] = await Promise.all([
+        pfReq('POST', '/api/orders', {
+          sessionId: paidSession.sessionId,
+          payment: { method: 'online', razorpay_order_id: rzpOrderPaid, razorpay_payment_id: rzpPayId, razorpay_signature: validSig },
+        }, { Authorization: `Bearer ${custToken}` }),
+        pfReq('POST', '/api/orders', {
+          sessionId: paidSession.sessionId,
+          payment: { method: 'online', razorpay_order_id: rzpOrderPaid, razorpay_payment_id: rzpPayId, razorpay_signature: validSig },
+        }, { Authorization: `Bearer ${custToken}` }),
+        pfReq('POST', '/api/payments/webhook', validWhPayload, { 'x-razorpay-signature': validWhSig }),
+        pfReq('POST', '/api/payments/webhook', validWhPayload, { 'x-razorpay-signature': validWhSig }),
+      ]);
+
+      assert.ok([200, 201].includes(r1.status), `Expected 200/201, got ${r1.status}`);
+      assert.ok([200, 201].includes(r2.status), `Expected 200/201, got ${r2.status}`);
+      assert.equal(r3.status, 200);
+      assert.equal(r4.status, 200);
+
+      const matchingOrders = await Order.find({ 'payment.razorpay_order_id': rzpOrderPaid }).lean();
+      assert.equal(matchingOrders.length, 1, 'Must create exactly ONE confirmed Order');
+      const confirmedOrder = matchingOrders[0];
+      createdOrderIds.push(confirmedOrder.orderId);
+
+      assert.equal(confirmedOrder.status, 'confirmed');
+      assert.equal(confirmedOrder.payment.status, 'paid');
+      assert.equal(confirmedOrder.payment.razorpay_payment_id, rzpPayId);
+      assert.equal(confirmedOrder.stockDeducted, true);
+
+      // Stock deducted ONCE (20 - 2 = 18)
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 18);
+
+      // PaymentSession marked paid and linked to orderId
+      const finalizedSession = await PaymentSession.findOne({ sessionId: paidSession.sessionId }).lean();
+      assert.equal(finalizedSession.status, 'paid');
+      assert.equal(finalizedSession.orderId, confirmedOrder.orderId);
+
+      // Confirmed order now visible in Admin /orders/all and Customer /orders/my-orders
+      const adminOrdersAfter = await pfReq('GET', '/api/orders/all', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(adminOrdersAfter.status, 200);
+      assert.ok(adminOrdersAfter.body.orders.some(o => o.orderId === confirmedOrder.orderId));
+
+      const custOrdersAfter = await pfReq('GET', '/api/orders/my-orders', null, { Authorization: `Bearer ${custToken}` });
+      assert.equal(custOrdersAfter.status, 200);
+      assert.equal(custOrdersAfter.body.orders.length, 1);
+      assert.equal(custOrdersAfter.body.orders[0].orderId, confirmedOrder.orderId);
+
+      // 5. Shiprocket sync failure resilience: confirmed order stays saved even if Shiprocket fails/skips
+      const rzpOrderSr = `order_pf_sr_${ts}`;
+      const rzpPaySr = `pay_pf_sr_${ts}`;
+      const srSession = await PaymentSession.create({
+        sessionId: `PAY-SR-${ts}`,
+        idempotencyKey: `idem_sr_${ts}`,
+        razorpayOrderId: rzpOrderSr,
+        userId: custUser._id,
+        items: [{ id: testProduct._id.toString(), name: testProduct.name, price: 200, weight: '500g', weightGrams: 500, qty: 1 }],
+        address: { ...baseAddress, pincode: '000000' }, // forces Shiprocket validation failure
+        subtotal: 200,
+        discount: 0,
+        deliveryCharge: 0,
+        total: 200,
+        status: 'created',
+      });
+      createdSessionIds.push(srSession.sessionId);
+
+      const srResult = await finalizePaidSession({
+        razorpayOrderId: rzpOrderSr,
+        razorpayPaymentId: rzpPaySr,
+        verifiedAmountPaise: 20000,
+        verifiedCurrency: 'INR',
+      });
+      assert.ok(srResult.order && srResult.order.orderId);
+      createdOrderIds.push(srResult.order.orderId);
+      assert.equal(srResult.order.status, 'confirmed');
+      assert.equal(srResult.order.payment.status, 'paid');
+    } finally {
+      if (createdOrderIds.length) await Order.deleteMany({ orderId: { $in: createdOrderIds } }).catch(() => {});
+      if (createdSessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
+      if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
+      if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
+      if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
+    }
+  });
+});
+
+describe('Automated Payment Reconciliation System Tests', () => {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const Product = require('../models/Product');
+  const Order = require('../models/Order');
+  const PaymentSession = require('../models/PaymentSession');
+  const PaymentAuditLog = require('../models/PaymentAuditLog');
+  const {
+    setRazorpayClientForTest,
+    runReconciliationSweep,
+    reconcileSingleSession,
+  } = require('../services/reconciliation');
+
+  let rServer;
+  let rBaseUrl;
+
+  function rReq(method, path, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(path, rBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  function signWh(payloadObj) {
+    const { webhookSecret } = getRazorpayConfig();
+    return crypto.createHmac('sha256', webhookSecret).update(JSON.stringify(payloadObj)).digest('hex');
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      rServer = app.listen(0, () => {
+        rBaseUrl = `http://127.0.0.1:${rServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    setRazorpayClientForTest(null);
+    await new Promise((resolve) => rServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('enforces admin RBAC on all Payment Reconciliation Monitor endpoints', async () => {
+    const userTok = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'u@example.com', role: 'user' }, process.env.JWT_SECRET);
+
+    const endpoints = [
+      ['GET', '/api/payments/reconciliation/summary'],
+      ['GET', '/api/payments/reconciliation/logs'],
+      ['POST', '/api/payments/reconciliation/run-sweep'],
+      ['GET', '/api/payments/reconciliation/PS-123'],
+      ['POST', '/api/payments/reconciliation/PS-123/verify'],
+      ['POST', '/api/payments/reconciliation/PS-123/reconcile'],
+    ];
+    for (const [m, p] of endpoints) {
+      const noAuth = await rReq(m, p);
+      assert.equal(noAuth.status, 401, `${m} ${p} should require auth`);
+      const asUser = await rReq(m, p, null, { Authorization: `Bearer ${userTok}` });
+      assert.equal(asUser.status, 403, `${m} ${p} should require admin`);
+    }
+  });
+
+  it('recovers browser-disconnected/expired/legacy payments, flags orphans & mismatches, handles API outages, and prevents duplicates under concurrent workers', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const ts = Date.now();
+    const adminEmail = `rec_admin_${ts}@example.com`;
+    const custEmail = `rec_cust_${ts}@example.com`;
+    let adminUser = null;
+    let custUser = null;
+    let testProduct = null;
+    const createdSessionIds = [];
+    const createdRzpOrderIds = [];
+    const createdOrderIds = [];
+
+    try {
+      adminUser = await User.create({ name: 'Rec Admin', email: adminEmail, phone: '9876543219', password: 'HashedPassword#1', role: 'admin' });
+      custUser = await User.create({ name: 'Rec Cust', email: custEmail, phone: '9876543218', password: 'HashedPassword#1', role: 'user' });
+      testProduct = await Product.create({ name: `Rec Test Laddu ${ts}`, price: 400, stock: 50, active: true, category: 'Sweets' });
+
+      const adminToken = jwt.sign({ id: adminUser._id.toString(), email: adminEmail, role: 'admin', tv: 0 }, process.env.JWT_SECRET);
+      const baseAddress = {
+        firstName: 'Rec',
+        lastName: 'Customer',
+        phone: '9876543218',
+        email: custEmail,
+        line1: '99 Bakery Road',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        pincode: '600001',
+      };
+      const baseItems = [{ id: testProduct._id.toString(), name: testProduct.name, price: 200, weight: '500g', weightGrams: 500, qty: 2 }];
+
+      // Mock Razorpay Test Mode responses keyed by razorpayOrderId
+      const mockPaymentsByOrder = {};
+      setRazorpayClientForTest({
+        orders: {
+          fetchPayments: async (rzpOrderId) => {
+            const entry = mockPaymentsByOrder[rzpOrderId];
+            if (entry instanceof Error) throw entry;
+            return { items: entry || [] };
+          },
+        },
+      });
+
+      // 1. Browser disconnected (captured on Razorpay, no frontend callback) + simultaneous workers + Render restart expired lock
+      const rzpDisc = `order_rec_disc_${ts}`;
+      const payDisc = `pay_rec_disc_${ts}`;
+      createdRzpOrderIds.push(rzpDisc);
+      const sDisc = await PaymentSession.create({
+        sessionId: `PS-DISC-${ts}`,
+        idempotencyKey: `idem_disc_${ts}`,
+        razorpayOrderId: rzpDisc,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+        // Simulate stale lock left behind by a crashed Render process (expired 1 min ago)
+        lockUntil: new Date(Date.now() - 60000),
+        lockOwner: 'crashed-render-instance',
+      });
+      createdSessionIds.push(sDisc.sessionId);
+      mockPaymentsByOrder[rzpDisc] = [{ id: payDisc, status: 'captured', amount: 40000, currency: 'INR', created_at: Math.floor(Date.now() / 1000) - 30 }];
+
+      // Fire 2 simultaneous background workers + 2 simultaneous manual admin reconcile calls
+      await Promise.all([
+        runReconciliationSweep({ workerId: 'worker-A', ignoreSchedule: true }),
+        runReconciliationSweep({ workerId: 'worker-B', ignoreSchedule: true }),
+        rReq('POST', `/api/payments/reconciliation/${sDisc.sessionId}/reconcile`, null, { Authorization: `Bearer ${adminToken}` }),
+        rReq('POST', `/api/payments/reconciliation/${sDisc.sessionId}/reconcile`, null, { Authorization: `Bearer ${adminToken}` }),
+      ]);
+
+      const discOrders = await Order.find({ 'payment.razorpay_order_id': rzpDisc }).lean();
+      assert.equal(discOrders.length, 1, 'Simultaneous workers + manual clicks must create EXACTLY 1 Order');
+      createdOrderIds.push(discOrders[0].orderId);
+      assert.equal(discOrders[0].status, 'confirmed');
+      assert.equal(discOrders[0].payment.status, 'paid');
+      assert.equal(discOrders[0].recoveredPayment, true);
+      assert.ok(discOrders[0].reconciledAt);
+      // Stock deducted ONCE: 50 - 2 = 48
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 48);
+
+      // 2. Payment captured AFTER checkout session expired -> still safely recovers!
+      const rzpExp = `order_rec_exp_${ts}`;
+      const payExp = `pay_rec_exp_${ts}`;
+      createdRzpOrderIds.push(rzpExp);
+      const sExp = await PaymentSession.create({
+        sessionId: `PS-EXP-${ts}`,
+        razorpayOrderId: rzpExp,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'expired',
+      });
+      createdSessionIds.push(sExp.sessionId);
+      mockPaymentsByOrder[rzpExp] = [{ id: payExp, status: 'captured', amount: 40000, currency: 'INR', created_at: Math.floor(Date.now() / 1000) }];
+      const expRes = await reconcileSingleSession(sExp.sessionId, { trigger: 'automatic' });
+      assert.equal(expRes.reconciled, true);
+      assert.ok(expRes.order?.orderId);
+      createdOrderIds.push(expRes.order.orderId);
+      // Stock deducted ONCE more: 48 - 2 = 46
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 46);
+
+      // 3. Authorized-not-captured payment -> MUST NOT confirm order!
+      const rzpAuth = `order_rec_auth_${ts}`;
+      createdRzpOrderIds.push(rzpAuth);
+      const sAuth = await PaymentSession.create({
+        sessionId: `PS-AUTH-${ts}`,
+        razorpayOrderId: rzpAuth,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+      });
+      createdSessionIds.push(sAuth.sessionId);
+      mockPaymentsByOrder[rzpAuth] = [{ id: `pay_auth_${ts}`, status: 'authorized', amount: 40000, currency: 'INR', created_at: Math.floor(Date.now() / 1000) }];
+
+      // Even if admin clicks Reconcile, backend independently verifies and refuses to confirm uncaptured payment
+      const authAdminRes = await rReq('POST', `/api/payments/reconciliation/${sAuth.sessionId}/reconcile`, null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(authAdminRes.status, 200);
+      assert.equal(authAdminRes.body.reconciled, false);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpAuth }), 0);
+      const sAuthAfter = await PaymentSession.findOne({ sessionId: sAuth.sessionId }).lean();
+      assert.equal(sAuthAfter.razorpayStatus, 'authorized');
+      assert.ok(sAuthAfter.nextRetryAt);
+
+      // 4. Amount mismatch on Razorpay -> flagged for manual investigation, 0 Orders created
+      const rzpMismatch = `order_rec_mis_${ts}`;
+      createdRzpOrderIds.push(rzpMismatch);
+      const sMis = await PaymentSession.create({
+        sessionId: `PS-MIS-${ts}`,
+        razorpayOrderId: rzpMismatch,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+      });
+      createdSessionIds.push(sMis.sessionId);
+      mockPaymentsByOrder[rzpMismatch] = [{ id: `pay_mis_${ts}`, status: 'captured', amount: 25000, currency: 'INR', created_at: Math.floor(Date.now() / 1000) }];
+      const misRes = await reconcileSingleSession(sMis.sessionId, { trigger: 'automatic' });
+      assert.equal(misRes.flaggedForInvestigation, true);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpMismatch }), 0);
+
+      // 5. Missing internal payment session (orphan captured webhook) -> flagged for manual investigation, never lost
+      const rzpOrphan = `order_rec_orphan_${ts}`;
+      const payOrphan = `pay_rec_orphan_${ts}`;
+      createdRzpOrderIds.push(rzpOrphan);
+      const orphanPayload = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: payOrphan, order_id: rzpOrphan, amount: 35000, currency: 'INR', email: custEmail, contact: '9876543218' } } },
+      };
+      const orphanWh = await rReq('POST', '/api/payments/webhook', orphanPayload, { 'x-razorpay-signature': signWh(orphanPayload) });
+      assert.equal(orphanWh.status, 200);
+      const orphanSession = await PaymentSession.findOne({ razorpayOrderId: rzpOrphan }).lean();
+      assert.ok(orphanSession, 'Orphan captured payment must be recorded for manual investigation');
+      createdSessionIds.push(orphanSession.sessionId);
+      assert.equal(orphanSession.isOrphanPayment, true);
+      assert.equal(orphanSession.reconciliationStatus, 'manual_investigation');
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrphan }), 0);
+
+      // 6. Legacy pending Order -> updated in-place instead of creating a duplicate
+      const rzpLegacy = `order_rec_legacy_${ts}`;
+      const payLegacy = `pay_rec_legacy_${ts}`;
+      createdRzpOrderIds.push(rzpLegacy);
+      const legacyOrdId = `SWM-LEGACY-${ts}`;
+      createdOrderIds.push(legacyOrdId);
+      await Order.create({
+        orderId: legacyOrdId,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        payment: { method: 'online', status: 'pending', razorpay_order_id: rzpLegacy },
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'pending',
+        stockDeducted: false,
+      });
+      mockPaymentsByOrder[rzpLegacy] = [{ id: payLegacy, status: 'captured', amount: 40000, currency: 'INR', created_at: Math.floor(Date.now() / 1000) }];
+      await runReconciliationSweep({ workerId: 'worker-legacy', ignoreSchedule: true });
+      const legacyOrders = await Order.find({ 'payment.razorpay_order_id': rzpLegacy }).lean();
+      assert.equal(legacyOrders.length, 1, 'Legacy pending order must be updated in-place, never duplicated');
+      assert.equal(legacyOrders[0].orderId, legacyOrdId);
+      assert.equal(legacyOrders[0].status, 'confirmed');
+      assert.equal(legacyOrders[0].payment.status, 'paid');
+      assert.equal(legacyOrders[0].recoveredPayment, true);
+      // Stock deducted ONCE: 46 - 2 = 44
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 44);
+
+      // 7. Razorpay API temporarily unavailable -> records error, increments retryCount, schedules backoff, releases lock
+      const rzpDown = `order_rec_down_${ts}`;
+      createdRzpOrderIds.push(rzpDown);
+      const sDown = await PaymentSession.create({
+        sessionId: `PS-DOWN-${ts}`,
+        razorpayOrderId: rzpDown,
+        userId: custUser._id,
+        items: baseItems,
+        address: baseAddress,
+        subtotal: 400,
+        deliveryCharge: 0,
+        total: 400,
+        status: 'created',
+      });
+      createdSessionIds.push(sDown.sessionId);
+      mockPaymentsByOrder[rzpDown] = new Error('ETIMEDOUT Razorpay API unreachable');
+      await assert.rejects(() => reconcileSingleSession(sDown.sessionId, { trigger: 'automatic' }), /ETIMEDOUT/);
+      const sDownAfter = await PaymentSession.findOne({ sessionId: sDown.sessionId }).lean();
+      assert.equal(sDownAfter.retryCount, 1);
+      assert.ok(sDownAfter.nextRetryAt);
+      assert.equal(sDownAfter.lockUntil, null, 'Lock must be released on transient API failure');
+
+      // 8. Admin Reconciliation Monitor summary & audit logs API verification
+      const summaryRes = await rReq('GET', '/api/payments/reconciliation/summary?filter=all', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(summaryRes.status, 200);
+      assert.ok(summaryRes.body.summary.totalTransactions >= 5);
+      assert.ok(summaryRes.body.summary.reconciledPayments >= 2);
+      assert.ok(summaryRes.body.summary.manualInvestigation >= 2);
+
+      const detailRes = await rReq('GET', `/api/payments/reconciliation/${sDisc.sessionId}`, null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(detailRes.status, 200);
+      assert.ok(Array.isArray(detailRes.body.logs) && detailRes.body.logs.length >= 1);
+    } finally {
+      setRazorpayClientForTest(null);
+      if (createdOrderIds.length) await Order.deleteMany({ orderId: { $in: createdOrderIds } }).catch(() => {});
+      if (createdSessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
+      if (createdRzpOrderIds.length) await PaymentAuditLog.deleteMany({ razorpayOrderId: { $in: createdRzpOrderIds } }).catch(() => {});
+      if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
+      if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
+      if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
+    }
   });
 });

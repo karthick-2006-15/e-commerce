@@ -1,11 +1,12 @@
-const CACHE_NAME = 'swamy-bakery-v2';
+const CACHE_NAME = 'swamy-bakery-v5';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=3',
-  '/app.js?v=3',
+  '/styles.css?v=6',
+  '/app.js?v=6',
   '/logo.webp',
   '/assets/icon-192.png',
+  '/assets/icon-512.png',
   '/manifest.webmanifest',
 ];
 
@@ -27,7 +28,11 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  if (
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/admin')
+  ) {
     return;
   }
   event.respondWith(
@@ -39,7 +44,14 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (event.request.mode === 'navigate') {
+          return (await caches.match('/index.html')) || (await caches.match('/'));
+        }
+        return Response.error();
+      })
   );
 });
 

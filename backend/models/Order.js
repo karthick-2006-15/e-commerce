@@ -24,8 +24,16 @@ const orderSchema = new mongoose.Schema({
   shiprocketLastSyncAt: { type: Date, default: null },
   shiprocketError:      { type: String, default: null },
   status:            { type: String, default: 'confirmed',
-                       enum: ['pending','confirmed','preparing','packed','out_for_delivery','delivered','cancelled'] },
+                       enum: ['pending','confirmed','preparing','packed','shipped','out_for_delivery','delivered','cancelled'] },
+  notifiedStatuses:  { type: [String], default: [] },
   estimatedDelivery: { type: String },
+  recoveredPayment:  { type: Boolean, default: false },
+  reconciledAt:      { type: Date, default: null },
+  reconciledBy:      { type: String, default: null },
+  paymentTimestamp:  { type: Date, default: null },
 }, { timestamps: true });
+
+orderSchema.index({ 'payment.razorpay_payment_id': 1 }, { unique: true, sparse: true });
+orderSchema.index({ 'payment.razorpay_order_id': 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('Order', orderSchema);

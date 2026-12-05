@@ -6,7 +6,7 @@ const morgan    = require('morgan');
 const path      = require('path');
 const helmet    = require('helmet');
 const mongoSanitize = require('express-mongo-sanitize');
-const { globalApiLimiter, authLimiter, checkoutLimiter } = require('./middleware/rateLimiters');
+const { globalApiLimiter, authLimiter, checkoutLimiter, passwordResetLimiter } = require('./middleware/rateLimiters');
 
 dotenv.config();
 
@@ -21,11 +21,15 @@ app.use(helmet({
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
 })); // allow popups for Razorpay and Unsplash images
 
+const devOrigins = process.env.NODE_ENV === 'production'
+  ? []
+  : ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:5500', 'http://127.0.0.1:5500'];
 const allowedOrigins = [
   ...(process.env.ALLOWED_ORIGINS || 'http://localhost:5000,http://127.0.0.1:5000,https://swamybakery.in,https://www.swamybakery.in')
     .split(',')
     .map(o => o.trim())
     .filter(Boolean),
+  ...devOrigins,
   ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL.trim()] : []),
 ];
 app.use(cors({
@@ -45,6 +49,9 @@ app.use(morgan('dev'));
 app.use('/api/', globalApiLimiter);
 app.use('/api/users/login', authLimiter);
 app.use('/api/users/register', authLimiter);
+app.use('/api/users/forgot-password', passwordResetLimiter);
+app.use('/api/users/verify-reset-otp', passwordResetLimiter);
+app.use('/api/users/reset-password', passwordResetLimiter);
 app.use('/api/payments/create-order', checkoutLimiter);
 app.use('/api/orders', (req, res, next) => req.method === 'POST' ? checkoutLimiter(req, res, next) : next());
 
@@ -88,6 +95,7 @@ app.use('/api/shiprocket', require('./routes/shiprocket'));
 app.use('/api/payments',   require('./routes/payments'));
 app.use('/api/push',       require('./routes/push'));
 app.use('/api/security',   require('./routes/security'));
+app.use('/api/location',   require('./routes/location'));
 
 // ─── DB Connection ────────────────────────────────────────────
 // Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1
@@ -150,10 +158,15 @@ if (require.main !== module) {
 
 // ─── Health & Readiness Checks ────────────────────────────────
 app.get('/api/health', (req, res) => {
+  const dbConnected = mongoose.connection.readyState === 1;
   res.json({
     status: 'ok',
-    db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-    message: 'Swamy Bakery API is running 🍰'
+    db: dbConnected ? 'connected' : 'disconnected',
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+    message: dbConnected
+      ? 'Swamy Bakery API is running 🍰'
+      : 'Swamy Bakery API is running (MongoDB disconnected — reconnecting)',
   });
 });
 
@@ -212,9 +225,21 @@ process.on('uncaughtException', (err) => {
 // ─── Start ────────────────────────────────────────────────────
 if (require.main === module) {
   (async () => {
-    await connectDB();
+    const dbConnected = await connectDB();
+    if (!dbConnected && !_reconnectTimer) {
+      _reconnectTimer = setTimeout(async () => {
+        _reconnectTimer = null;
+        if (mongoose.connection.readyState === 0) await connectDB();
+      }, 10000);
+    }
     app.listen(PORT, () => {
-      console.log(`🍰 Swamy Bakery API running at http://localhost:${PORT}`);
+      if (dbConnected) {
+        console.log(`🍰 Swamy Bakery API ready at http://localhost:${PORT} (MongoDB connected)`);
+      } else {
+        console.warn(`⚠️ Swamy Bakery API listening at http://localhost:${PORT} in degraded mode (MongoDB disconnected — retrying in 10s)`);
+      }
+      const { startReconciliationWorker } = require('./services/reconciliation');
+      startReconciliationWorker();
     });
   })();
 }

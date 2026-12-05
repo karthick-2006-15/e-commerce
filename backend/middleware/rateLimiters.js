@@ -32,4 +32,10 @@ const checkoutLimiter = makeLimiter({
   message: 'Too many checkout requests. Please wait a moment and try again.',
 });
 
-module.exports = { globalApiLimiter, authLimiter, checkoutLimiter };
+const passwordResetLimiter = makeLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many password recovery attempts. Please wait 15 minutes and try again.',
+});
+
+module.exports = { globalApiLimiter, authLimiter, checkoutLimiter, passwordResetLimiter };

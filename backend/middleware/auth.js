@@ -1,7 +1,9 @@
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const User = require('../models/User');
 const { logSecurityEvent } = require('../services/securityLogger');
 
-const auth = (req, res, next) => {
+const auth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -9,6 +11,15 @@ const auth = (req, res, next) => {
     }
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Enforce session invalidation after password change/reset when DB is connected
+    if (decoded.tv !== undefined && mongoose.connection.readyState === 1) {
+      const user = await User.findById(decoded.id, 'tokenVersion').lean();
+      if (!user || (user.tokenVersion || 0) !== decoded.tv) {
+        return res.status(401).json({ success: false, message: 'Session expired. Please log in again.' });
+      }
+    }
+
     req.user = decoded;
     next();
   } catch (err) {

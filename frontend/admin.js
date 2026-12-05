@@ -1,7 +1,16 @@
 // ============================================================
 // CONFIG
 // ============================================================
-const API_BASE = window.location.origin + '/api';
+function resolveAdminApiBase() {
+  if (window.__SWAMY_API_BASE__) return String(window.__SWAMY_API_BASE__).replace(/\/+$/, '');
+  if (window.location.protocol === 'file:') return 'http://localhost:5000/api';
+  const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  if (isLocalHost && window.location.port && window.location.port !== '5000') {
+    return 'http://localhost:5000/api';
+  }
+  return window.location.origin + '/api';
+}
+const API_BASE = resolveAdminApiBase();
 
 // ============================================================
 // STATE
@@ -129,15 +138,17 @@ function showPanel(name, el) {
   if (el) el.classList.add('active');
   document.getElementById('pageTitle').textContent = {
     dashboard:'Dashboard', products:'Products', orders:'Orders',
-    customers:'Customers', categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', security:'Security Monitor', settings:'Settings'
+    customers:'Customers', reconciliation:'Payment Reconciliation Monitor',
+    categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', security:'Security Monitor', settings:'Settings'
   }[name] || name;
-  if (name === 'products')   loadProducts();
-  if (name === 'orders')     loadOrders();
-  if (name === 'customers')  loadCustomers();
-  if (name === 'categories') loadCategories();
-  if (name === 'coupons')    loadCoupons();
-  if (name === 'campaigns')  loadCampaignStats();
-  if (name === 'security')   loadSecurityEvents();
+  if (name === 'products')       loadProducts();
+  if (name === 'orders')         loadOrders();
+  if (name === 'customers')      loadCustomers();
+  if (name === 'reconciliation') loadReconciliation();
+  if (name === 'categories')     loadCategories();
+  if (name === 'coupons')        loadCoupons();
+  if (name === 'campaigns')      loadCampaignStats();
+  if (name === 'security')       loadSecurityEvents();
 }
 
 function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
@@ -427,21 +438,30 @@ function srSyncBadge(o) {
 
 function renderOrders(list) {
   document.getElementById('orderCount').textContent = list.length;
-  document.getElementById('ordersTable').innerHTML = list.length ? list.map(o => `
+  document.getElementById('ordersTable').innerHTML = list.length ? list.map(o => {
+    const payStatus = (o.payment?.status || 'paid').toUpperCase();
+    const payBadgeClass = payStatus === 'PAID' ? 'badge-green' : (payStatus === 'FAILED' ? 'badge-red' : 'badge-orange');
+    const rzpPid = o.payment?.razorpay_payment_id || '';
+    return `
     <tr>
       <td class="td-name">${o.orderId || o.id}</td>
       <td>${o.address?.firstName || o.customer || 'Customer'} ${o.address?.lastName || ''}</td>
       <td>${(o.items || []).length} item${(o.items||[]).length !== 1 ? 's' : ''}</td>
       <td style="color:var(--orange);font-weight:700">₹${o.total || 0}</td>
-      <td><span class="badge badge-gray">${(o.payment?.method || 'ONLINE').toUpperCase()}</span></td>
+      <td>
+        <span class="badge ${payBadgeClass}">${payStatus}</span>
+        ${o.recoveredPayment ? '<div style="margin-top:3px"><span class="badge badge-orange">Recovered Payment</span></div>' : ''}
+        ${rzpPid ? `<div style="font-size:0.68rem;color:var(--text2);margin-top:2px;font-family:monospace">${rzpPid}</div>` : ''}
+      </td>
       <td>${statusBadge(o.status)}</td>
       <td>${srSyncBadge(o)}</td>
       <td>${formatDate(o.createdAt || o.date)}</td>
       <td><div class="action-btns">
         <button class="icon-btn icon-btn-view" onclick="viewOrder('${o.orderId || o.id || o._id}')"><i class="ph ph-eye"></i></button>
       </div></td>
-    </tr>`).join('') :
-    '<tr><td colspan="9"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No orders found in database</p></div></td></tr>';
+    </tr>`;
+  }).join('') :
+    '<tr><td colspan="9"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No confirmed paid orders found in database</p></div></td></tr>';
 }
 
 function searchOrders(q) {
@@ -459,35 +479,61 @@ function viewOrder(orderId) {
   const o = allOrders.find(x => x.orderId === orderId || x.id === orderId || x._id === orderId);
   if (!o) { toast('Order not found', 'red'); return; }
 
+  const payStatus = (o.payment?.status || 'paid').toUpperCase();
+  const payBadgeClass = payStatus === 'PAID' ? 'badge-green' : (payStatus === 'FAILED' ? 'badge-red' : 'badge-orange');
+  const orderDateStr = o.createdAt ? new Date(o.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : formatDate(o.date);
+  const customerName = `${o.address?.firstName || o.guestInfo?.name || o.customer || 'Customer'} ${o.address?.lastName || ''}`.trim();
+  const customerPhone = o.address?.phone || o.guestInfo?.phone || '—';
+  const customerEmail = o.address?.email || o.guestInfo?.email || '—';
+  const subtotal = o.subtotal ?? (o.items || []).reduce((s, i) => s + (i.price || 0) * (i.qty || 1), 0);
+  const discount = o.discount || 0;
+  const deliveryCharge = o.deliveryCharge || 0;
+
   document.getElementById('orderModalTitle').textContent = 'Order ' + (o.orderId || orderId);
   document.getElementById('orderModalBody').innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1.2rem">
       <div>
         <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:4px">Update Status</div>
         <select id="orderStatusSel" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;color:var(--text);font-family:'DM Sans',sans-serif;width:100%;font-size:0.88rem">
-          <option value="confirmed"        ${(o.status||'confirmed')==='confirmed'        ?'selected':''}><i class="ph ph-check-circle"></i> Confirmed</option>
-          <option value="preparing"        ${o.status==='preparing'        ?'selected':''}><i class="ph ph-chef-hat"></i> Preparing</option>
-          <option value="packed"           ${o.status==='packed'           ?'selected':''}><i class="ph ph-package"></i> Packed</option>
-          <option value="out_for_delivery" ${o.status==='out_for_delivery' ?'selected':''}><i class="ph ph-truck"></i> Out for Delivery</option>
-          <option value="delivered"        ${o.status==='delivered'        ?'selected':''}><i class="ph ph-house"></i> Delivered</option>
-          <option value="cancelled"        ${o.status==='cancelled'        ?'selected':''}><i class="ph ph-x-circle"></i> Cancelled</option>
+          <option value="confirmed"        ${(o.status||'confirmed')==='confirmed'        ?'selected':''}>Confirmed</option>
+          <option value="preparing"        ${o.status==='preparing'        ?'selected':''}>Preparing</option>
+          <option value="packed"           ${o.status==='packed'           ?'selected':''}>Packed</option>
+          <option value="out_for_delivery" ${o.status==='out_for_delivery' ?'selected':''}>Out for Delivery</option>
+          <option value="delivered"        ${o.status==='delivered'        ?'selected':''}>Delivered</option>
+          <option value="cancelled"        ${o.status==='cancelled'        ?'selected':''}>Cancelled</option>
         </select>
       </div>
       <div>
-        <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:4px">Payment</div>
-        <div style="font-weight:600;color:var(--text);padding-top:8px">${(o.payment?.method||'ONLINE').toUpperCase()}</div>
+        <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:4px">Order Date &amp; Time</div>
+        <div style="font-weight:600;color:var(--text);padding-top:8px;font-size:0.86rem">${orderDateStr}</div>
       </div>
     </div>
-    ${o.address ? `
-    <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem">
-      <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:6px">Delivery Address</div>
-      <div style="font-size:0.88rem;color:var(--text);line-height:1.6;word-break:break-word;">
-        <strong>${o.address.firstName} ${o.address.lastName||''}</strong><br>
-        ${o.address.line1||''}${o.address.line2?', '+o.address.line2:''}<br>
-        ${o.address.city||''}, ${o.address.state||''} – ${o.address.pincode||''}<br>
-        <i class="ph ph-phone"></i> ${o.address.phone||''}
+
+    <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem;border:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+        <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;font-weight:700">Payment Verification (Razorpay)</div>
+        <div style="display:flex;gap:6px;align-items:center">
+          ${o.recoveredPayment ? '<span class="badge badge-orange">Recovered Payment</span>' : ''}
+          <span class="badge ${payBadgeClass}">${payStatus}</span>
+        </div>
       </div>
-    </div>` : ''}
+      <div style="font-size:0.82rem;color:var(--text2);line-height:1.7">
+        <div>Method: <strong style="color:var(--text)">${(o.payment?.method || 'RAZORPAY').toUpperCase()}</strong></div>
+        <div>Razorpay Payment ID: <strong style="color:var(--text);font-family:monospace">${o.payment?.razorpay_payment_id || '—'}</strong></div>
+        <div>Razorpay Order ID: <strong style="color:var(--text);font-family:monospace">${o.payment?.razorpay_order_id || '—'}</strong></div>
+        ${o.recoveredPayment && o.reconciledAt ? `<div>Reconciled At: <strong style="color:var(--text)">${new Date(o.reconciledAt).toLocaleString('en-IN')}</strong> (${escHtml(o.reconciledBy || 'automatic')})</div>` : ''}
+      </div>
+    </div>
+
+    <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem">
+      <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:6px;font-weight:700">Customer &amp; Delivery Address</div>
+      <div style="font-size:0.86rem;color:var(--text);line-height:1.65;word-break:break-word;">
+        <strong>${customerName}</strong><br>
+        <i class="ph ph-phone"></i> ${customerPhone} &nbsp;·&nbsp; <i class="ph ph-envelope"></i> ${customerEmail}<br>
+        ${o.address ? `${o.address.line1||''}${o.address.line2?', '+o.address.line2:''}<br>${o.address.city||''}, ${o.address.state||''} – <strong>${o.address.pincode||''}</strong>` : 'Address not available'}
+      </div>
+    </div>
+
     <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem;border:1px solid var(--border)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
         <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;font-weight:700">Shiprocket Fulfillment</div>
@@ -504,15 +550,24 @@ function viewOrder(orderId) {
         ${(o.shiprocketOrderId || o.awbCode) ? `<button class="topbar-btn btn-ghost" onclick="refreshShiprocketStatus('${o.orderId}')">Refresh Shipment Status</button>` : ''}
       </div>
     </div>
+
     <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem">
-      <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:8px">Items Ordered</div>
+      <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:8px;font-weight:700">Items Ordered &amp; Payment Breakdown</div>
       ${(o.items||[]).map(i =>
-        `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:0.85rem">
-          <span style="color:var(--text)">${i.name} × ${i.qty}</span>
-          <span style="color:var(--orange);font-weight:600">₹${(i.price * i.qty).toLocaleString('en-IN')}</span>
+        `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);font-size:0.85rem;gap:8px">
+          <div>
+            <div style="color:var(--text);font-weight:600">${i.name}</div>
+            <div style="font-size:0.75rem;color:var(--text2)">Weight: ${i.weight || '250g'} · Qty: ${i.qty} · Unit: ₹${(i.price || 0).toLocaleString('en-IN')}</div>
+          </div>
+          <span style="color:var(--orange);font-weight:700;white-space:nowrap">₹${((i.price || 0) * (i.qty || 1)).toLocaleString('en-IN')}</span>
         </div>`).join('')}
-      <div style="display:flex;justify-content:space-between;padding:8px 0 0;font-size:0.9rem;font-weight:700;color:var(--text)">
-        <span>Total</span><span>₹${(o.total||0).toLocaleString('en-IN')}</span>
+      <div style="margin-top:8px;font-size:0.83rem;color:var(--text2);display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;justify-content:space-between"><span>Subtotal</span><span>₹${subtotal.toLocaleString('en-IN')}</span></div>
+        ${discount > 0 ? `<div style="display:flex;justify-content:space-between;color:var(--green)"><span>Coupon Discount${o.couponCode ? ` (${o.couponCode})` : ''}</span><span>-₹${discount.toLocaleString('en-IN')}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between"><span>Delivery Charge</span><span>${deliveryCharge === 0 ? 'FREE' : '₹' + deliveryCharge.toLocaleString('en-IN')}</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;padding:10px 0 0;margin-top:6px;border-top:1px solid var(--border);font-size:0.95rem;font-weight:700;color:var(--text)">
+        <span>Total Paid</span><span style="color:var(--orange)">₹${(o.total||0).toLocaleString('en-IN')}</span>
       </div>
     </div>`;
   openModal('orderModal');
@@ -945,6 +1000,200 @@ async function loadSecurityEvents() {
       : '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--text2)">No security events recorded.</td></tr>';
   } catch {
     toast('Could not load security events', 'red');
+  }
+}
+
+// ============================================================
+// PAYMENT RECONCILIATION MONITOR
+// ============================================================
+let _recFilter = 'all';
+let _recSearch = '';
+
+function setReconcileFilter(val) {
+  _recFilter = val || 'all';
+  loadReconciliation();
+}
+
+let _recSearchTimer = null;
+function searchReconcile(val) {
+  _recSearch = (val || '').trim();
+  clearTimeout(_recSearchTimer);
+  _recSearchTimer = setTimeout(() => loadReconciliation(), 220);
+}
+
+function recPayStatusBadge(st) {
+  const s = String(st || 'created').toLowerCase();
+  const cls = s === 'captured' || s === 'paid' ? 'badge-green' : (s === 'failed' ? 'badge-red' : 'badge-orange');
+  return `<span class="badge ${cls}">${escHtml(s.toUpperCase())}</span>`;
+}
+
+function recStateBadge(st) {
+  const s = String(st || 'none').toLowerCase();
+  const map = {
+    reconciled: ['badge-green', 'Reconciled'],
+    required: ['badge-orange', 'Reconciliation Required'],
+    manual_investigation: ['badge-red', 'Manual Investigation'],
+    pending: ['badge-gray', 'Pending'],
+    failed: ['badge-red', 'Failed'],
+    none: ['badge-gray', 'Completed'],
+  };
+  const [cls, lbl] = map[s] || ['badge-gray', s];
+  return `<span class="badge ${cls}">${escHtml(lbl)}</span>`;
+}
+
+async function loadReconciliation() {
+  const tbody = document.getElementById('reconcileTable');
+  if (tbody) tbody.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:1.5rem;color:var(--text2)">Loading Razorpay transactions...</td></tr>';
+  try {
+    const qs = new URLSearchParams({ filter: _recFilter, ...( _recSearch ? { q: _recSearch } : {} ) });
+    const res = await fetch(`${API_BASE}/payments/reconciliation/summary?${qs.toString()}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to load reconciliation data');
+
+    const s = data.summary || {};
+    document.getElementById('rec-total').textContent = s.totalTransactions ?? 0;
+    document.getElementById('rec-captured').textContent = s.capturedPayments ?? 0;
+    document.getElementById('rec-awaiting').textContent = s.awaitingVerification ?? 0;
+    document.getElementById('rec-missing-order').textContent = s.capturedWithoutOrder ?? 0;
+    document.getElementById('rec-failed').textContent = s.failedPayments ?? 0;
+    document.getElementById('rec-reconciled').textContent = s.reconciledPayments ?? 0;
+    document.getElementById('rec-investigation').textContent = s.manualInvestigation ?? 0;
+
+    const rows = data.transactions || [];
+    document.getElementById('recCount').textContent = rows.length;
+    tbody.innerHTML = rows.length ? rows.map(tx => {
+      const refId = tx.sessionId || tx.razorpayOrderId;
+      const canReconcile = !tx.orderId && !tx.isOrphanPayment;
+      return `
+        <tr>
+          <td style="font-family:monospace;font-size:0.78rem">${escHtml(tx.razorpayPaymentId || '—')}</td>
+          <td style="font-family:monospace;font-size:0.78rem">${escHtml(tx.razorpayOrderId || '—')}</td>
+          <td>${escHtml(tx.customerName || '—')}</td>
+          <td style="font-size:0.8rem">${escHtml(tx.customerEmail || '—')}</td>
+          <td style="font-size:0.8rem">${escHtml(tx.customerPhone || '—')}</td>
+          <td style="font-weight:700;color:var(--orange)">₹${Number(tx.amount || 0).toLocaleString('en-IN')}</td>
+          <td>${escHtml(tx.currency || 'INR')}</td>
+          <td>${recPayStatusBadge(tx.paymentStatus)}</td>
+          <td style="font-weight:600">${tx.orderId ? escHtml(tx.orderId) : '<span style="color:var(--red)">Missing</span>'}</td>
+          <td style="font-size:0.78rem">${tx.paymentTimestamp ? new Date(tx.paymentTimestamp).toLocaleString('en-IN') : '—'}</td>
+          <td>${recStateBadge(tx.reconciliationStatus)}</td>
+          <td style="font-size:0.78rem">${tx.lastVerifiedAt ? new Date(tx.lastVerifiedAt).toLocaleString('en-IN') : 'Never'}</td>
+          <td>
+            <div class="action-btns" style="display:flex;gap:4px;flex-wrap:wrap">
+              <button class="topbar-btn btn-ghost" style="padding:4px 8px;font-size:0.74rem" onclick="verifyPaymentTx('${escHtml(refId)}')">Verify</button>
+              ${canReconcile ? `<button class="topbar-btn btn-primary" style="padding:4px 8px;font-size:0.74rem" onclick="reconcilePaymentTx('${escHtml(refId)}')">${tx.lastError ? 'Retry' : 'Reconcile'}</button>` : ''}
+              <button class="topbar-btn btn-ghost" style="padding:4px 8px;font-size:0.74rem" onclick="viewReconcileTx('${escHtml(refId)}')">Details</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join('') : '<tr><td colspan="13" style="text-align:center;padding:2rem;color:var(--text2)">No payment transactions match this filter.</td></tr>';
+  } catch (err) {
+    toast(err.message || 'Could not load reconciliation monitor', 'red');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:2rem;color:var(--red)">Failed to load reconciliation monitor.</td></tr>';
+  }
+}
+
+async function verifyPaymentTx(id) {
+  try {
+    toast('Verifying payment directly with Razorpay...', 'default');
+    const res = await fetch(`${API_BASE}/payments/reconciliation/${encodeURIComponent(id)}/verify`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Verification failed');
+    if (data.alreadyConfirmed) toast('Order is already confirmed.', 'green');
+    else if (data.captured) toast('Payment CAPTURED on Razorpay — ready to reconcile!', 'green');
+    else if (data.flaggedForInvestigation) toast('Flagged for manual investigation: ' + (data.reason || ''), 'red');
+    else toast(`Verified with Razorpay: status is ${(data.razorpayStatus || 'pending').toUpperCase()}`, 'default');
+    loadReconciliation();
+  } catch (err) {
+    toast(err.message || 'Verification error', 'red');
+  }
+}
+
+async function reconcilePaymentTx(id) {
+  try {
+    toast('Verifying with Razorpay & recovering order...', 'default');
+    const res = await fetch(`${API_BASE}/payments/reconciliation/${encodeURIComponent(id)}/reconcile`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Reconciliation failed');
+    if (data.reconciled && data.order) {
+      toast(`Recovered Order ${data.order.orderId} successfully!`, 'green');
+    } else if (data.alreadyConfirmed) {
+      toast(`Order ${data.order?.orderId || ''} was already confirmed.`, 'green');
+    } else if (data.flaggedForInvestigation) {
+      toast('Flagged for manual investigation: ' + (data.reason || ''), 'red');
+    } else {
+      toast(`Not captured on Razorpay (${data.razorpayStatus || 'pending'}). Order not created.`, 'default');
+    }
+    loadReconciliation();
+  } catch (err) {
+    toast(err.message || 'Reconciliation error', 'red');
+  }
+}
+
+async function runReconcileSweep() {
+  const btn = document.getElementById('runSweepBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+  try {
+    const res = await fetch(`${API_BASE}/payments/reconciliation/run-sweep`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Sweep failed');
+    toast(`Sweep done: ${data.processed} checked, ${data.reconciled} recovered, ${data.flagged || 0} flagged.`, 'green');
+    loadReconciliation();
+  } catch (err) {
+    toast(err.message || 'Auto-reconcile sweep failed', 'red');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Run Auto-Reconcile'; }
+  }
+}
+
+async function viewReconcileTx(id) {
+  try {
+    const res = await fetch(`${API_BASE}/payments/reconciliation/${encodeURIComponent(id)}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Transaction not found');
+
+    const s = data.session;
+    const logs = data.logs || [];
+    document.getElementById('reconcileModalTitle').textContent = `Transaction ${s.sessionId || s.razorpayOrderId}`;
+    document.getElementById('reconcileModalBody').innerHTML = `
+      <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem;font-size:0.84rem;line-height:1.7">
+        <div>Session ID: <strong>${escHtml(s.sessionId)}</strong></div>
+        <div>Razorpay Order ID: <strong style="font-family:monospace">${escHtml(s.razorpayOrderId)}</strong></div>
+        <div>Razorpay Payment ID: <strong style="font-family:monospace">${escHtml(s.razorpayPaymentId || '—')}</strong></div>
+        <div>Amount: <strong>₹${Number(s.total || 0).toLocaleString('en-IN')} ${escHtml(s.currency || 'INR')}</strong> · Status: ${recPayStatusBadge(s.razorpayStatus || s.status)} · Reconciliation: ${recStateBadge(s.reconciliationStatus)}</div>
+        <div>Internal Order ID: <strong>${escHtml(s.orderId || 'Not Created')}</strong> · Retries: <strong>${s.retryCount || 0}</strong></div>
+        ${s.reconciledAt ? `<div>Reconciled At: <strong>${new Date(s.reconciledAt).toLocaleString('en-IN')}</strong> by <strong>${escHtml(s.reconciledBy || 'automatic')}</strong></div>` : ''}
+        ${s.needsInvestigationReason ? `<div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:rgba(201,42,42,0.12);color:var(--red)"><strong>Investigation Required:</strong> ${escHtml(s.needsInvestigationReason)}</div>` : ''}
+        ${s.lastError ? `<div style="margin-top:6px;color:var(--red)"><strong>Last Error:</strong> ${escHtml(s.lastError)}</div>` : ''}
+      </div>
+      <div style="font-size:0.76rem;text-transform:uppercase;color:var(--text2);font-weight:700;margin-bottom:6px">Reconciliation Audit Logs (${logs.length})</div>
+      <div style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius)">
+        <table style="width:100%;font-size:0.78rem">
+          <thead><tr><th>Time</th><th>Trigger</th><th>Result</th><th>Status Change</th><th>Details</th></tr></thead>
+          <tbody>
+            ${logs.length ? logs.map(l => `
+              <tr>
+                <td>${l.processedAt ? new Date(l.processedAt).toLocaleString('en-IN') : '—'}</td>
+                <td>${escHtml(l.trigger || 'automatic')}${l.adminEmail ? `<div style="font-size:0.7rem;color:var(--text2)">${escHtml(l.adminEmail)}</div>` : ''}</td>
+                <td><strong>${escHtml(l.result)}</strong></td>
+                <td>${escHtml(l.previousReconciliationStatus || '—')} → ${escHtml(l.newReconciliationStatus || '—')}</td>
+                <td>${escHtml(l.errorDetails || (l.orderId ? `Order ${l.orderId}` : '—'))}</td>
+              </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--text2)">No audit logs yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>`;
+    openModal('reconcileModal');
+  } catch (err) {
+    toast(err.message || 'Could not load transaction details', 'red');
   }
 }
 

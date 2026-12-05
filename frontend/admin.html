@@ -22,6 +22,8 @@
     <div class="nav-item" onclick="showPanel('products',this)"><span class="icon">🧁</span> Products</div>
     <div class="nav-item" onclick="showPanel('orders',this)"><span class="icon"><i class="ph ph-package"></i></span> Orders</div>
     <div class="nav-item" onclick="showPanel('customers',this)"><span class="icon">👥</span> Customers</div>
+    <div class="nav-section">Payments</div>
+    <div class="nav-item" onclick="showPanel('reconciliation',this)"><span class="icon"><i class="ph ph-arrows-clockwise"></i></span> Reconciliation Monitor</div>
     <div class="nav-section">Store</div>
     <div class="nav-item" onclick="showPanel('categories',this)"><span class="icon">🗂️</span> Categories</div>
     <div class="nav-item" onclick="showPanel('coupons',this)"><span class="icon">🏷️</span> Coupons</div>
@@ -236,6 +238,61 @@
       </div>
     </div>
 
+    <!-- ====== PAYMENT RECONCILIATION MONITOR ====== -->
+    <div class="panel" id="panel-reconciliation" style="display:none">
+      <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:1.2rem">
+        <div class="stat-card"><div class="label">Total Razorpay Txns</div><div class="value" id="rec-total">0</div></div>
+        <div class="stat-card"><div class="label">Captured Payments</div><div class="value" id="rec-captured" style="color:var(--green)">0</div></div>
+        <div class="stat-card"><div class="label">Awaiting Verification</div><div class="value" id="rec-awaiting" style="color:var(--orange)">0</div></div>
+        <div class="stat-card"><div class="label">Captured Without Order</div><div class="value" id="rec-missing-order" style="color:var(--red)">0</div></div>
+        <div class="stat-card"><div class="label">Failed Payments</div><div class="value" id="rec-failed" style="color:var(--text2)">0</div></div>
+        <div class="stat-card"><div class="label">Reconciled Payments</div><div class="value" id="rec-reconciled" style="color:#3498db">0</div></div>
+        <div class="stat-card"><div class="label">Manual Investigation</div><div class="value" id="rec-investigation" style="color:var(--red)">0</div></div>
+      </div>
+
+      <div class="table-card">
+        <div class="table-header" style="flex-wrap:wrap;gap:0.75rem">
+          <h3>Payment Reconciliation Monitor (<span id="recCount">0</span>)</h3>
+          <div class="table-actions" style="flex-wrap:wrap">
+            <select class="search-input" id="recFilterSel" style="width:200px" onchange="setReconcileFilter(this.value)">
+              <option value="all">All Payments</option>
+              <option value="captured">Captured</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Failed</option>
+              <option value="required">Reconciliation Required</option>
+              <option value="reconciled">Reconciled</option>
+              <option value="investigation">Manual Investigation</option>
+            </select>
+            <input class="search-input" id="recSearchInput" placeholder="Search payment / order / customer..." oninput="searchReconcile(this.value)"/>
+            <button class="topbar-btn btn-primary" id="runSweepBtn" onclick="runReconcileSweep()">Run Auto-Reconcile</button>
+            <button class="topbar-btn btn-ghost" onclick="loadReconciliation()">Refresh</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Razorpay Payment ID</th>
+                <th>Razorpay Order ID</th>
+                <th>Customer</th>
+                <th>Email</th>
+                <th>Phone</th>
+                <th>Amount</th>
+                <th>Currency</th>
+                <th>Payment Status</th>
+                <th>Order ID</th>
+                <th>Payment Time</th>
+                <th>Reconciliation</th>
+                <th>Last Verified</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="reconcileTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
     <!-- ====== SECURITY MONITOR ====== -->
     <div class="panel" id="panel-security" style="display:none">
       <div class="stats-grid" style="grid-template-columns:repeat(2,1fr);max-width:520px">
@@ -424,6 +481,20 @@
     <div class="modal-footer">
       <button class="topbar-btn btn-ghost" onclick="closeModal('couponModal')">Cancel</button>
       <button class="topbar-btn btn-primary" onclick="saveCoupon()">Create Coupon</button>
+    </div>
+  </div>
+</div>
+
+<!-- ====== RECONCILIATION DETAIL MODAL ====== -->
+<div class="modal-overlay" id="reconcileModal">
+  <div class="modal" style="max-width:680px">
+    <div class="modal-head">
+      <h2 id="reconcileModalTitle">Payment Transaction Details</h2>
+      <button class="modal-close" onclick="closeModal('reconcileModal')">✕</button>
+    </div>
+    <div class="modal-body" id="reconcileModalBody"></div>
+    <div class="modal-footer">
+      <button class="topbar-btn btn-ghost" onclick="closeModal('reconcileModal')">Close</button>
     </div>
   </div>
 </div>

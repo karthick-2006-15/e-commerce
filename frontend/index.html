@@ -6,9 +6,10 @@
 <title>Swamy Bakery — Freshly Baked Happiness, Delivered</title>
 <meta name="description" content="Swamy Bakery — Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000."/>
 <meta name="theme-color" content="#1F2A44"/>
-<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="Swamy Bakery"/>
+<meta name="api-base-url" content=""/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/assets/icon-192.png"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
@@ -18,7 +19,9 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
 <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css?v=5">
+<link rel="stylesheet" href="/styles.css?v=6">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'"/>
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
 
@@ -99,6 +102,10 @@
       <li><a href="#myorders" onclick="navigate('myorders');return false;" id="nav-myorders">My Orders</a></li>
     </ul>
     <div class="nav-actions">
+      <button type="button" class="nav-install-pill" id="desktopInstallBtn" onclick="handleInstallMenuClick()" title="Install Swamy Bakery App">
+        <img src="logo.webp" alt="" width="18" height="18" style="border-radius:4px"/>
+        <span id="desktopInstallLabel">Install App</span>
+      </button>
       <button type="button" class="nav-icon-btn" onclick="handleLoginClick()" title="Login / My Account" aria-label="Account" id="loginBtn">
         <i class="ph ph-user"></i>
       </button>
@@ -110,32 +117,78 @@
         <i class="ph ph-shopping-bag"></i>
         <span class="cart-badge" id="cartBadge">0</span>
       </button>
-      <button type="button" class="hamburger" onclick="toggleMobileMenu()" aria-label="Open menu"><span></span><span></span><span></span></button>
+      <button type="button" class="hamburger" id="hamburgerBtn" onclick="toggleMobileMenu()" aria-label="Open menu" aria-expanded="false" aria-controls="mobileMenu"><span></span><span></span><span></span></button>
     </div>
   </div>
 </nav>
 
-<div class="mobile-menu" id="mobileMenu">
-  <a href="#home" onclick="navigate('home');closeMobileMenu();return false;"><i class="ph ph-house"></i> Home</a>
-  <a href="#shop" onclick="navigate('shop');closeMobileMenu();return false;"><i class="ph ph-shopping-cart"></i> Shop</a>
-  <a href="#about" onclick="navigate('about');closeMobileMenu();return false;"><i class="ph ph-book-open"></i> About Us</a>
-  <a href="#contact" onclick="navigate('contact');closeMobileMenu();return false;"><i class="ph ph-phone"></i> Contact</a>
-  <a href="#myorders" onclick="navigate('myorders');closeMobileMenu();return false;"><i class="ph ph-package"></i> My Orders</a>
-  <a href="#login" onclick="handleLoginClick();closeMobileMenu();return false;"><i class="ph ph-user"></i> Login / Sign Up</a>
-</div>
+<div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop" onclick="closeMobileMenu()" aria-hidden="true"></div>
+<aside class="mobile-drawer" id="mobileMenu" role="dialog" aria-modal="true" aria-label="Mobile Navigation" aria-hidden="true">
+  <div class="drawer-header">
+    <div class="drawer-brand">
+      <img src="logo.webp" alt="Swamy Bakery" width="34" height="34" class="drawer-brand-logo"/>
+      <div>
+        <div class="drawer-brand-name">Swamy Bakery</div>
+        <div class="drawer-brand-sub">Est. 2000 · Kanyakumari</div>
+      </div>
+    </div>
+    <button type="button" class="drawer-close-btn" id="drawerCloseBtn" onclick="closeMobileMenu()" aria-label="Close navigation menu">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="drawer-section-label">Shop &amp; Account</div>
+    <a href="#account" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('account');return false;"><i class="ph ph-user-circle"></i> My Account</a>
+    <a href="#home" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('home');return false;"><i class="ph ph-house"></i> Home</a>
+    <a href="#shop" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('shop');return false;"><i class="ph ph-storefront"></i> Shop</a>
+    <a href="#categories" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigateToCategories();return false;"><i class="ph ph-squares-four"></i> Categories</a>
+    <a href="#myorders" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('myorders');return false;"><i class="ph ph-package"></i> My Orders</a>
+    <a href="#wishlist" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('wishlist');return false;"><i class="ph ph-heart"></i> Wishlist</a>
+
+    <div class="drawer-divider"></div>
+    <div class="drawer-section-label">App &amp; Alerts</div>
+    <a href="#install" class="drawer-link" id="mobileMenuInstallLink" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});handleInstallMenuClick();return false;">
+      <img src="logo.webp" alt="" width="18" height="18" style="border-radius:4px;flex-shrink:0"/>
+      <span id="mobileMenuInstallLabel">Install Swamy Bakery App</span>
+    </a>
+    <a href="#notifications" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});_accountSection='notifications';navigate('account');return false;"><i class="ph ph-bell-ringing"></i> Notification Settings</a>
+
+    <div class="drawer-divider"></div>
+    <div class="drawer-section-label">Information</div>
+    <a href="#about" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('about');return false;"><i class="ph ph-book-open"></i> About Us</a>
+    <a href="#contact" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('contact');return false;"><i class="ph ph-phone"></i> Contact Us</a>
+    <a href="#privacy" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('privacy');return false;"><i class="ph ph-shield-check"></i> Privacy Policy</a>
+    <a href="#shipping" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('shipping');return false;"><i class="ph ph-truck"></i> Shipping Policy</a>
+    <a href="#terms" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});navigate('terms');return false;"><i class="ph ph-file-text"></i> Terms &amp; Conditions</a>
+  </div>
+</aside>
 
 <!-- HOME -->
 <main id="mainContent">
 <div class="page active" id="page-home">
-  <!-- MOBILE DELIVERY & SEARCH STRIP -->
-  <div class="mobile-top-discovery">
-    <div class="delivery-pill"><i class="ph-fill ph-map-pin"></i> <span>Delivering Pan-India · <strong>Kanyakumari (629802)</strong></span></div>
-    <form class="home-search-bar" onsubmit="handleHomeSearch(event)">
-      <i class="ph ph-magnifying-glass"></i>
-      <input type="search" id="homeSearchInput" placeholder="Search snacks, sweets, chips..." aria-label="Search snacks"/>
-      <button type="submit">Search</button>
-    </form>
-  </div>
+  <!-- SMART DELIVERY LOCATION & SEARCH EXPERIENCE -->
+  <section class="mobile-top-discovery" aria-label="Delivery Location and Search">
+    <div class="location-selector-bar" onclick="openLocationModal()" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openLocationModal();}">
+      <div class="loc-left">
+        <div class="loc-pin-icon"><i class="ph-fill ph-map-pin"></i></div>
+        <div class="loc-text-wrap">
+          <div class="loc-eyebrow">Delivering to <span id="locationServicePill" class="loc-service-pill" style="display:none"></span></div>
+          <div class="loc-address" id="selectedLocationLabel">Where should we deliver?</div>
+        </div>
+      </div>
+      <button type="button" class="loc-change-btn" onclick="event.stopPropagation();openLocationModal()">Change</button>
+    </div>
+
+    <div class="smart-search-wrap" id="smartSearchWrap">
+      <form class="home-search-bar" onsubmit="handleHomeSearch(event)" autocomplete="off">
+        <i class="ph ph-magnifying-glass"></i>
+        <input type="search" id="homeSearchInput" placeholder="Search snacks, mixtures, chips..." aria-label="Search snacks" oninput="handleSmartSearchInput(this.value)" onfocus="openSmartSearchDropdown()"/>
+        <button type="button" id="homeSearchClear" class="search-clear-btn" aria-label="Clear search" onclick="clearSmartSearch()" style="display:none"><i class="ph ph-x"></i></button>
+        <button type="submit" class="search-submit-btn">Search</button>
+      </form>
+      <div class="smart-search-dropdown" id="smartSearchDropdown" role="listbox" aria-label="Search suggestions"></div>
+    </div>
+
+    <div class="popular-search-row" id="popularSearchRow" aria-label="Popular searches"></div>
+  </section>
   <section class="hero-carousel" id="heroCarousel">
     <div class="hero-slides" id="heroSlides">
       <!-- Slide 1 -->
@@ -212,7 +265,12 @@
         <h2 class="section-title">Our Snack Categories</h2>
         <p class="section-sub">From crunchy murukku to festive sweets — discover every flavour we offer</p>
       </div>
-      <div class="categories-grid" id="homeCategories"></div>
+      <div class="categories-grid" id="homeCategories">
+        <div class="skeleton skeleton-cat"></div>
+        <div class="skeleton skeleton-cat"></div>
+        <div class="skeleton skeleton-cat"></div>
+        <div class="skeleton skeleton-cat"></div>
+      </div>
     </div>
   </section>
 
@@ -243,7 +301,10 @@
         </div>
         <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
       </div>
-      <div class="products-grid" id="popularSnacksProducts"></div>
+      <div class="products-grid" id="popularSnacksProducts">
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+      </div>
     </div>
   </section>
 
@@ -257,7 +318,10 @@
         </div>
         <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
       </div>
-      <div class="products-grid" id="specialOffersProducts"></div>
+      <div class="products-grid" id="specialOffersProducts">
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+      </div>
     </div>
   </section>
 
@@ -271,7 +335,10 @@
         </div>
         <button class="btn-outline btn-sm" onclick="navigate('shop')">See All</button>
       </div>
-      <div class="products-grid" id="newArrivalsProducts"></div>
+      <div class="products-grid" id="newArrivalsProducts">
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+        <div class="skeleton-card"><div class="skeleton skeleton-img"></div><div class="skeleton-body"><div class="skeleton skeleton-line" style="width:55%"></div><div class="skeleton skeleton-line" style="height:16px"></div><div class="skeleton skeleton-line" style="width:40%"></div></div></div>
+      </div>
     </div>
   </section>
 
@@ -341,7 +408,7 @@
       <!-- Image Gallery -->
       <div class="pdp-gallery">
         <div class="pdp-main-img-wrap">
-          <img id="pdpMainImg" src="" alt="Product Image" loading="lazy"/>
+          <img id="pdpMainImg" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="Product Image" loading="lazy"/>
         </div>
       </div>
       <!-- Product Info -->
@@ -865,19 +932,6 @@
     </div>
 
     <hr class="footer-divider"/>
-    <div id="pwaBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,252,247,0.08);border:1px solid rgba(201,150,43,0.35);border-radius:12px;padding:12px 16px;margin-bottom:1.5rem">
-      <div style="font-size:0.84rem;color:var(--color-background)">
-        <strong style="color:var(--color-accent)">Swamy Bakery App & Alerts</strong>
-        <div id="pwaStatusText" style="font-size:0.78rem;color:var(--color-surface);opacity:0.9;margin-top:2px">Get live order tracking alerts &amp; optional festive offers.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <button id="pwaInstallBtn" type="button" onclick="promptPwaInstall()" style="display:none;background:var(--color-accent);color:var(--color-primary);font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Install App</button>
-        <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;color:var(--color-surface);cursor:pointer">
-          <input type="checkbox" id="promoOptInChk" style="accent-color:var(--color-accent)"/> Promo Offers
-        </label>
-        <button id="pushOptInBtn" type="button" onclick="enablePushNotifications()" style="background:#C43E0C;color:#FFFFFF;font-weight:700;font-size:0.8rem;padding:8px 14px;border-radius:999px;border:none;cursor:pointer">Enable Notifications</button>
-      </div>
-    </div>
     <div class="footer-bottom">
       <p>© 2026 Swamy Bakery. All rights reserved. Made with <span aria-label="love" style="color:#E0533C">♥</span> in Kanyakumari.<br>FSSAI Registration No: 22418083000777</p>
       <div class="footer-trust">
@@ -891,29 +945,92 @@
 
 
 <!-- LOGIN MODAL -->
-<div class="modal-overlay" id="loginModal">
+<div class="modal-overlay" id="loginModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="modal">
-    <button class="modal-close" aria-label="Close" onclick="closeLogin()">✕</button>
+    <button type="button" class="modal-close" aria-label="Close" onclick="closeLogin()">✕</button>
     <h2 id="modalTitle">Welcome Back!</h2>
     <p class="modal-sub" id="modalSub">Sign in to access your orders</p>
-    <div class="auth-tabs">
-      <button class="auth-tab active" onclick="switchAuth('login',this)">Login</button>
-      <button class="auth-tab" onclick="switchAuth('signup',this)">Sign Up</button>
+    <div class="auth-tabs" id="authTabsBar">
+      <button type="button" class="auth-tab active" onclick="switchAuth('login',this)">Login</button>
+      <button type="button" class="auth-tab" onclick="switchAuth('signup',this)">Sign Up</button>
     </div>
     <div id="loginForm">
-      <div class="form-group"><label>Email</label><input type="email" id="li-email" placeholder="you@email.com"/></div>
-      <div class="form-group"><label>Password</label><input type="password" id="li-pass" placeholder="Enter password"/></div>
-      <button class="btn-primary" id="loginSubmitBtn" style="width:100%;justify-content:center;margin-bottom:1rem" onclick="submitLogin()">Login</button>
+      <div class="form-group"><label for="li-email">Email</label><input type="email" id="li-email" placeholder="you@email.com" autocomplete="email"/></div>
+      <div class="form-group">
+        <label for="li-pass">Password</label>
+        <div class="pw-field-wrap">
+          <input type="password" id="li-pass" placeholder="Enter password" autocomplete="current-password"/>
+          <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('li-pass', this)"><i class="ph ph-eye"></i></button>
+        </div>
+      </div>
+      <div style="text-align:right;margin:-0.4rem 0 1rem">
+        <button type="button" class="forgot-link-btn" id="forgotPasswordLink" onclick="openForgotPasswordView()">Forgot Password?</button>
+      </div>
+      <button type="button" class="btn-primary" id="loginSubmitBtn" style="width:100%;justify-content:center;margin-bottom:0.5rem" onclick="submitLogin()">Login</button>
     </div>
     <div id="signupForm" style="display:none">
       <div class="form-row">
-        <div class="form-group"><label>First Name</label><input type="text" id="su-fname" placeholder="First name"/></div>
-        <div class="form-group"><label>Last Name</label><input type="text" id="su-lname" placeholder="Last name"/></div>
+        <div class="form-group"><label for="su-fname">First Name</label><input type="text" id="su-fname" placeholder="First name" autocomplete="given-name"/></div>
+        <div class="form-group"><label for="su-lname">Last Name</label><input type="text" id="su-lname" placeholder="Last name" autocomplete="family-name"/></div>
       </div>
-      <div class="form-group"><label>Phone</label><input type="tel" id="su-phone" placeholder="+91 98765 43210"/></div>
-      <div class="form-group"><label>Email</label><input type="email" id="su-email" placeholder="you@email.com"/></div>
-      <div class="form-group"><label>Password</label><input type="password" id="su-pass" placeholder="Min 6 characters"/></div>
-      <button class="btn-primary" id="signupSubmitBtn" style="width:100%;justify-content:center" onclick="submitSignup()">Create Account</button>
+      <div class="form-group"><label for="su-phone">Phone</label><input type="tel" id="su-phone" placeholder="9876543210" inputmode="numeric" autocomplete="tel"/></div>
+      <div class="form-group"><label for="su-email">Email</label><input type="email" id="su-email" placeholder="you@email.com" autocomplete="email"/></div>
+      <div class="form-group">
+        <label for="su-pass">Password</label>
+        <div class="pw-field-wrap">
+          <input type="password" id="su-pass" placeholder="Min 8 characters" autocomplete="new-password"/>
+          <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('su-pass', this)"><i class="ph ph-eye"></i></button>
+        </div>
+      </div>
+      <button type="button" class="btn-primary" id="signupSubmitBtn" style="width:100%;justify-content:center" onclick="submitSignup()">Create Account</button>
+    </div>
+
+    <!-- FORGOT PASSWORD 3-STEP RECOVERY FLOW -->
+    <div id="forgotPasswordFlow" style="display:none">
+      <div id="fpStatusBox" class="loc-status-box" style="display:none;margin-top:0;margin-bottom:0.9rem"></div>
+
+      <div id="fpStepEmail">
+        <div class="form-group">
+          <label for="fp-email">Registered Email</label>
+          <input type="email" id="fp-email" placeholder="you@email.com" autocomplete="email"/>
+        </div>
+        <button type="button" class="btn-primary" id="fpSendBtn" style="width:100%;justify-content:center;margin-bottom:0.65rem" onclick="requestPasswordResetOtp(false)">Send Verification Code</button>
+        <button type="button" class="btn-outline" style="width:100%;justify-content:center" onclick="backToLoginView()">← Back to Login</button>
+      </div>
+
+      <div id="fpStepOtp" style="display:none">
+        <div class="form-group">
+          <label for="fp-otp">6-Digit Verification Code</label>
+          <input type="text" id="fp-otp" class="otp-input-box" placeholder="000000" maxlength="6" inputmode="numeric" autocomplete="one-time-code"/>
+        </div>
+        <button type="button" class="btn-primary" id="fpVerifyBtn" style="width:100%;justify-content:center;margin-bottom:0.65rem" onclick="verifyPasswordResetOtp()">Verify Code</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <button type="button" class="forgot-link-btn" id="fpResendBtn" onclick="requestPasswordResetOtp(true)" disabled>Resend Code (60s)</button>
+          <button type="button" class="forgot-link-btn" onclick="backToLoginView()">Back to Login</button>
+        </div>
+      </div>
+
+      <div id="fpStepReset" style="display:none">
+        <div class="form-group">
+          <label for="fp-newpass">New Password</label>
+          <div class="pw-field-wrap">
+            <input type="password" id="fp-newpass" placeholder="Enter strong password" autocomplete="new-password"/>
+            <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('fp-newpass', this)"><i class="ph ph-eye"></i></button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="fp-confirmpass">Confirm New Password</label>
+          <div class="pw-field-wrap">
+            <input type="password" id="fp-confirmpass" placeholder="Re-enter new password" autocomplete="new-password"/>
+            <button type="button" class="pw-toggle-btn" aria-label="Show password" onclick="togglePasswordVisibility('fp-confirmpass', this)"><i class="ph ph-eye"></i></button>
+          </div>
+        </div>
+        <div class="pw-rules-box">
+          Must be at least <strong>8 characters</strong> with an <strong>uppercase</strong> letter, a <strong>lowercase</strong> letter, and a <strong>number</strong>.
+        </div>
+        <button type="button" class="btn-primary" id="fpResetBtn" style="width:100%;justify-content:center;margin-bottom:0.65rem" onclick="submitResetPassword()">Reset Password</button>
+        <button type="button" class="btn-outline" style="width:100%;justify-content:center" onclick="backToLoginView()">Cancel</button>
+      </div>
     </div>
   </div>
 </div>
@@ -933,8 +1050,167 @@
   </div>
 </div>
 
+<!-- SMART DELIVERY LOCATION MODAL -->
+<div class="modal-overlay" id="locationModal" role="dialog" aria-modal="true" aria-labelledby="locModalTitle">
+  <div class="modal location-modal">
+    <button type="button" class="modal-close" aria-label="Close location picker" onclick="closeLocationModal()">✕</button>
+    <h2 id="locModalTitle" style="text-align:left;font-size:1.3rem;margin-bottom:0.2rem">Delivery Location</h2>
+    <p class="modal-sub" style="text-align:left;margin-bottom:1rem;font-size:0.84rem">Baked fresh in Kanyakumari (629802) · Delivered across India</p>
+
+    <div class="loc-mode-tabs" role="tablist">
+      <button type="button" class="loc-mode-tab active" id="locTabBtn-gps" onclick="switchLocationTab('gps')"><i class="ph ph-crosshair"></i> Current GPS</button>
+      <button type="button" class="loc-mode-tab" id="locTabBtn-map" onclick="switchLocationTab('map')"><i class="ph ph-map-trifold"></i> Map Pin</button>
+      <button type="button" class="loc-mode-tab" id="locTabBtn-manual" onclick="switchLocationTab('manual')"><i class="ph ph-pencil-simple"></i> Address</button>
+    </div>
+
+    <!-- TAB A: CURRENT LOCATION -->
+    <div class="loc-tab-pane active" id="locPane-gps">
+      <div class="gps-hero-card">
+        <div class="gps-hero-icon"><i class="ph-fill ph-navigation-arrow"></i></div>
+        <div style="flex:1">
+          <div style="font-weight:700;font-size:0.95rem;color:var(--color-primary)">Use My Current Location</div>
+          <div style="font-size:0.8rem;color:var(--text2);margin-top:2px">Detect your city &amp; pincode automatically. You can review and edit your house/street before saving.</div>
+        </div>
+      </div>
+      <button type="button" class="btn-primary" id="detectGpsBtn" style="width:100%;justify-content:center;margin-top:0.8rem" onclick="detectCurrentLocation()">
+        <i class="ph ph-crosshair"></i> Use My Current Location
+      </button>
+      <div id="gpsStatusBox" class="loc-status-box" style="display:none"></div>
+      <div style="margin-top:1rem;text-align:center">
+        <button type="button" class="btn-outline btn-sm" onclick="switchLocationTab('manual')">Or Enter Address Manually</button>
+      </div>
+      <div id="gpsSavedQuickList" style="margin-top:1rem"></div>
+    </div>
+
+    <!-- TAB B: INTERACTIVE MAP -->
+    <div class="loc-tab-pane" id="locPane-map">
+      <div class="map-search-row">
+        <input type="search" id="mapSearchInput" placeholder="Search area, street, city or pincode..." aria-label="Search map location" onkeydown="if(event.key==='Enter'){event.preventDefault();searchMapLocation();}"/>
+        <button type="button" class="btn-primary btn-sm" onclick="searchMapLocation()">Find</button>
+      </div>
+      <div id="mapSearchResults" class="map-search-results" style="display:none"></div>
+      <div id="locationMapCanvas" class="location-map-canvas" aria-label="Interactive delivery map"></div>
+      <div id="mapAddressPreview" class="map-address-preview">Drag the pin or tap anywhere on the map to choose your delivery spot.</div>
+      <button type="button" class="btn-primary" id="confirmMapBtn" style="width:100%;justify-content:center;margin-top:0.75rem" onclick="confirmMapLocation()">
+        Confirm Map Location →
+      </button>
+    </div>
+
+    <!-- TAB C: MANUAL ADDRESS & SAVED ADDRESSES -->
+    <div class="loc-tab-pane" id="locPane-manual">
+      <div id="savedAddressesModalList" style="margin-bottom:1rem"></div>
+      <form id="locAddressForm" onsubmit="submitLocationAddress(event)" novalidate>
+        <input type="hidden" id="loc-edit-id" value=""/>
+        <input type="hidden" id="loc-lat" value=""/>
+        <input type="hidden" id="loc-lng" value=""/>
+        <div id="locFormNotice" class="loc-status-box" style="display:none;margin-bottom:0.85rem"></div>
+        <div class="form-row">
+          <div class="form-group"><label for="loc-name">Full Name *</label><input type="text" id="loc-name" placeholder="Karthick S" autocomplete="name" required/></div>
+          <div class="form-group"><label for="loc-phone">Mobile (10 digits) *</label><input type="tel" id="loc-phone" placeholder="9876543210" maxlength="10" inputmode="numeric" autocomplete="tel" required/></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label for="loc-house">House / Flat No *</label><input type="text" id="loc-house" placeholder="No. 12, 2nd Floor" required/></div>
+          <div class="form-group"><label for="loc-street">Street / Road *</label><input type="text" id="loc-street" placeholder="Main Road" required/></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label for="loc-area">Area / Locality</label><input type="text" id="loc-area" placeholder="Anna Nagar"/></div>
+          <div class="form-group"><label for="loc-landmark">Landmark</label><input type="text" id="loc-landmark" placeholder="Near Temple / School"/></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label for="loc-city">City *</label><input type="text" id="loc-city" placeholder="Chennai" required/></div>
+          <div class="form-group">
+            <label for="loc-pincode">Pincode (6 digits) *</label>
+            <input type="text" id="loc-pincode" placeholder="600001" maxlength="6" inputmode="numeric" oninput="handleModalPincodeInput(this.value)" required/>
+          </div>
+        </div>
+        <div id="locPinServiceStatus" class="loc-pin-service-status" style="display:none"></div>
+        <div class="form-group">
+          <label for="loc-state">State *</label>
+          <select id="loc-state">
+            <option>Tamil Nadu</option><option>Kerala</option><option>Karnataka</option>
+            <option>Andhra Pradesh</option><option>Telangana</option><option>Puducherry</option>
+            <option>Maharashtra</option><option>Delhi</option><option>Gujarat</option>
+            <option>West Bengal</option><option>Rajasthan</option><option>Uttar Pradesh</option>
+            <option>Other</option>
+          </select>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:1rem">
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.83rem;color:var(--text2);cursor:pointer">
+            <input type="checkbox" id="loc-save-chk" checked style="accent-color:var(--color-cta)"/> Save address
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.83rem;color:var(--text2);cursor:pointer">
+            <input type="checkbox" id="loc-default-chk" checked style="accent-color:var(--color-cta)"/> Set as default
+          </label>
+        </div>
+        <button type="submit" class="btn-primary" id="saveLocSubmitBtn" style="width:100%;justify-content:center">Confirm &amp; Deliver Here</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- SMART APP INSTALL BOTTOM SHEET -->
+<div class="modal-overlay" id="installSheetModal" role="dialog" aria-modal="true" aria-labelledby="installSheetTitle">
+  <div class="modal pwa-sheet">
+    <button type="button" class="modal-close" aria-label="Close install prompt" onclick="dismissInstallSheet()">✕</button>
+    <div class="pwa-sheet-head">
+      <img src="logo.webp" alt="Swamy Bakery App Icon" width="52" height="52" class="pwa-sheet-icon"/>
+      <div>
+        <h2 id="installSheetTitle" style="text-align:left;font-size:1.25rem;margin-bottom:0.15rem">Get Swamy Bakery App</h2>
+        <p style="font-size:0.84rem;color:var(--text2);line-height:1.45">Order snacks faster, track deliveries and receive exclusive offers.</p>
+      </div>
+    </div>
+    <div id="installSheetIosGuide" class="pwa-ios-guide" style="display:none">
+      <strong>Install on iPhone / iPad (Safari):</strong>
+      <ol>
+        <li>Tap the <strong>Share</strong> icon (<i class="ph ph-export"></i>) at the bottom of Safari.</li>
+        <li>Scroll down and tap <strong>"Add to Home Screen"</strong>.</li>
+        <li>Tap <strong>Add</strong> in the top-right corner.</li>
+      </ol>
+    </div>
+    <div id="installSheetFallbackNote" class="pwa-ios-guide" style="display:none">
+      Open your browser menu (<strong>⋮</strong>) and tap <strong>"Install app"</strong> or <strong>"Add to Home screen"</strong>.
+    </div>
+    <div class="pwa-sheet-actions">
+      <button type="button" class="btn-primary" id="installSheetCta" style="width:100%;justify-content:center" onclick="triggerInstallFromSheet()">Install App</button>
+      <button type="button" class="btn-outline" style="width:100%;justify-content:center" onclick="dismissInstallSheet()">Maybe Later</button>
+    </div>
+  </div>
+</div>
+
+<!-- PUSH NOTIFICATION ONBOARDING SHEET -->
+<div class="modal-overlay" id="notifyOnboardModal" role="dialog" aria-modal="true" aria-labelledby="notifyOnboardTitle">
+  <div class="modal pwa-sheet">
+    <button type="button" class="modal-close" aria-label="Close notifications prompt" onclick="dismissNotifyOnboard()">✕</button>
+    <div class="pwa-sheet-head">
+      <div class="pwa-notify-icon"><i class="ph-fill ph-bell-ringing"></i></div>
+      <div>
+        <h2 id="notifyOnboardTitle" style="text-align:left;font-size:1.22rem;margin-bottom:0.15rem">Stay Updated with Swamy Bakery</h2>
+        <p style="font-size:0.82rem;color:var(--text2)">Choose what alerts you want to receive:</p>
+      </div>
+    </div>
+    <ul class="pwa-notify-list">
+      <li><i class="ph-fill ph-check-circle"></i> Order Confirmations</li>
+      <li><i class="ph-fill ph-package"></i> Shipping Updates</li>
+      <li><i class="ph-fill ph-truck"></i> Out for Delivery</li>
+      <li><i class="ph-fill ph-house"></i> Delivery Confirmation</li>
+      <li>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--color-primary)">
+          <input type="checkbox" id="onboardPromoChk" style="accent-color:var(--color-cta)"/> Optional New Offers &amp; Festival Discounts
+        </label>
+      </li>
+    </ul>
+    <div id="notifyOnboardDeniedBox" class="loc-status-box error" style="display:none;margin-bottom:0.9rem">
+      Notifications are blocked in your browser settings. To enable them, open your browser's <strong>Site Settings → Notifications</strong> for Swamy Bakery and set to <strong>Allow</strong>.
+    </div>
+    <div class="pwa-sheet-actions">
+      <button type="button" class="btn-primary" id="notifyOnboardCta" style="width:100%;justify-content:center" onclick="enableNotificationsFromOnboard()">Enable Notifications</button>
+      <button type="button" class="btn-outline" style="width:100%;justify-content:center" onclick="dismissNotifyOnboard()">Maybe Later</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
-<script defer src="/app.js?v=5"></script>
+<script defer src="/app.js?v=6"></script>
 </body>
 </html>

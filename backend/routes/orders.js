@@ -1,13 +1,11 @@
 const express     = require('express');
 const orderRouter = express.Router();
-const Order       = require('../models/Order');
-const Product     = require('../models/Product');
-const Coupon      = require('../models/Coupon');
-const Counter     = require('../models/Counter');
+const Order          = require('../models/Order');
+const PaymentSession = require('../models/PaymentSession');
+const Product        = require('../models/Product');
 const { auth, optionalAuth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
-const { calculateOrderTotals } = require('../utils/pricing');
-const { syncOrderToShiprocket } = require('../services/shiprocket');
+const { finalizePaidSession } = require('../services/orderFinalizer');
 const { sendOrderStatusPush } = require('../services/push');
 const { verifyPaymentSignature, getRazorpayClient } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
@@ -16,156 +14,88 @@ const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_
 
 const cleanPhone = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
 
-// ── PLACE / VERIFY ORDER ──────────────────────────────────────
+// ── VERIFY RAZORPAY PAYMENT & FINALIZE CONFIRMED ORDER ────────
 orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
   try {
-    const { items, address, payment, deliverySlot, mongoOrderId, couponCode } = req.body;
+    const { payment, sessionId } = req.body || {};
 
-    // --- VERIFICATION OF EXISTING PENDING ONLINE ORDER ---
-    if (mongoOrderId && payment && payment.method === 'online') {
-      const order = await Order.findOne({ orderId: mongoOrderId });
-      if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-
-      if (order.userId && (!req.user || (String(order.userId) !== String(req.user.id) && req.user.role !== 'admin'))) {
-        return res.status(403).json({ success: false, message: 'Not authorized to verify this order' });
-      }
-
-      if (order.status === 'confirmed') {
-        logSecurityEvent({ type: 'duplicate_payment_attempt', severity: 'info', req, detail: `Order ${order.orderId} already confirmed` });
-        return res.json({ success: true, order, alreadyConfirmed: true });
-      }
-
-      if (!order.payment?.razorpay_order_id || order.payment.razorpay_order_id !== payment.razorpay_order_id) {
-        logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Razorpay order ID mismatch for ${order.orderId}` });
-        return res.status(400).json({ success: false, message: 'Razorpay order ID mismatch' });
-      }
-
-      if (!verifyPaymentSignature({
-        razorpay_order_id: payment.razorpay_order_id,
-        razorpay_payment_id: payment.razorpay_payment_id,
-        razorpay_signature: payment.razorpay_signature,
-      })) {
-        logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Invalid payment signature for ${order.orderId}` });
-        return res.status(400).json({ success: false, message: 'Payment verification failed' });
-      }
-
-      const confirmedOrder = await Order.findOneAndUpdate(
-        { _id: order._id, status: 'pending', stockDeducted: { $ne: true } },
-        {
-          $set: {
-            status: 'confirmed',
-            stockDeducted: true,
-            'payment.method': 'online',
-            'payment.status': 'captured',
-            'payment.razorpay_order_id': payment.razorpay_order_id,
-            'payment.razorpay_payment_id': payment.razorpay_payment_id,
-            'payment.razorpay_signature': payment.razorpay_signature,
-          },
-        },
-        { returnDocument: 'after' }
-      );
-
-      if (!confirmedOrder) {
-        const latest = await Order.findById(order._id);
-        return res.json({ success: true, order: latest || order, alreadyConfirmed: true });
-      }
-
-      // Decrement stock & increment coupon uses once
-      for (const item of confirmedOrder.items || []) {
-        await Product.findOneAndUpdate(
-          { _id: item.id, stock: { $gte: item.qty || 1 } },
-          { $inc: { stock: -(item.qty || 1) } }
-        );
-      }
-      if (confirmedOrder.couponCode) {
-        await Coupon.findOneAndUpdate({ code: confirmedOrder.couponCode }, { $inc: { uses: 1 } });
-      }
-
-      const syncResult = await syncOrderToShiprocket(confirmedOrder.orderId);
-      if (!syncResult.synced && syncResult.error) {
-        logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${confirmedOrder.orderId}: ${syncResult.error}` });
-      }
-      sendOrderStatusPush(syncResult.order || confirmedOrder).catch(() => {});
-
-      return res.json({ success: true, order: syncResult.order || confirmedOrder });
+    if (payment?.method && String(payment.method).toLowerCase() === 'cod') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cash on Delivery (COD) is not supported. Please complete payment using Razorpay.',
+      });
     }
 
-    // --- DIRECT / COD ORDER ---
-    if (!items || !items.length) {
-      return res.status(400).json({ success: false, message: 'No items in order' });
-    }
-    if (!address || !address.firstName || !address.phone || !address.line1 || !address.pincode) {
-      return res.status(400).json({ success: false, message: 'Complete delivery address is required' });
-    }
-
-    const { validatedItems, subtotal, discount, couponCode: appliedCode, deliveryCharge, total } =
-      await calculateOrderTotals(items, couponCode);
-
-    // Atomic stock decrement
-    for (const item of validatedItems) {
-      const dec = await Product.findOneAndUpdate(
-        { _id: item.id, stock: { $gte: item.qty } },
-        { $inc: { stock: -item.qty } }
-      );
-      if (!dec) {
-        return res.status(400).json({ success: false, message: `Insufficient stock for ${item.name}` });
-      }
-    }
-    if (appliedCode) {
-      await Coupon.findOneAndUpdate({ code: appliedCode }, { $inc: { uses: 1 } });
+    if (
+      !payment ||
+      payment.method !== 'online' ||
+      !payment.razorpay_order_id ||
+      !payment.razorpay_payment_id ||
+      !payment.razorpay_signature
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Verified Razorpay payment details are required to confirm an order.',
+      });
     }
 
-    const counter = await Counter.findOneAndUpdate(
-      { _id: 'orderId' },
-      { $inc: { seq: 1 } },
-      { new: true, upsert: true }
-    );
-    const orderId = `SWM-2024-${String(counter.seq + 125).padStart(5, '0')}`;
+    const sessionQuery = sessionId
+      ? { sessionId: String(sessionId).trim() }
+      : { razorpayOrderId: String(payment.razorpay_order_id).trim() };
+    const session = await PaymentSession.findOne(sessionQuery);
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Payment session not found' });
+    }
 
-    const order = await Order.create({
-      orderId,
-      userId:            req.user ? req.user.id : null,
-      guestInfo:         !req.user ? { email: address.email, phone: address.phone, name: `${address.firstName} ${address.lastName || ''}`.trim() } : null,
-      items:             validatedItems,
-      address,
-      payment:           { method: payment?.method === 'online' ? 'online' : 'cod' },
-      deliverySlot:      deliverySlot || '',
-      subtotal,
-      discount,
-      couponCode:        appliedCode,
-      deliveryCharge,
-      total,
-      status:            'confirmed',
-      estimatedDelivery: new Date(Date.now() + 4 * 3600000).toISOString(),
+    if (session.userId && (!req.user || (String(session.userId) !== String(req.user.id) && req.user.role !== 'admin'))) {
+      return res.status(403).json({ success: false, message: 'Not authorized to verify this payment session' });
+    }
+
+    if (session.razorpayOrderId !== payment.razorpay_order_id) {
+      logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Razorpay order ID mismatch for session ${session.sessionId}` });
+      return res.status(400).json({ success: false, message: 'Razorpay order ID mismatch' });
+    }
+
+    if (!verifyPaymentSignature({
+      razorpay_order_id: payment.razorpay_order_id,
+      razorpay_payment_id: payment.razorpay_payment_id,
+      razorpay_signature: payment.razorpay_signature,
+    })) {
+      logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Invalid payment signature for session ${session.sessionId}` });
+      return res.status(400).json({ success: false, message: 'Payment signature verification failed' });
+    }
+
+    const { order, alreadyConfirmed } = await finalizePaidSession({
+      razorpayOrderId: payment.razorpay_order_id,
+      razorpayPaymentId: payment.razorpay_payment_id,
+      razorpaySignature: payment.razorpay_signature,
+      req,
     });
 
-    const syncResult = await syncOrderToShiprocket(order.orderId);
-    if (!syncResult.synced && syncResult.error) {
-      console.error('⚠️ Shiprocket sync failed (saved for retry):', syncResult.error);
-    }
-    sendOrderStatusPush(syncResult.order || order).catch(() => {});
-
-    res.status(201).json({ success: true, order: syncResult.order || order });
+    return res.json({ success: true, order, alreadyConfirmed });
   } catch (err) {
-    console.error('Order error:', err);
+    console.error('Order verification error:', err);
     res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
-// ── MY ORDERS ─────────────────────────────────────────────────
+// ── MY ORDERS (Confirmed / Paid Orders Only) ──────────────────
 orderRouter.get('/my-orders', auth, requireDb, async (req, res) => {
   try {
-    const orders = await Order.find({ userId: req.user.id }).sort({ createdAt: -1 });
+    const orders = await Order.find({
+      userId: req.user.id,
+      status: { $ne: 'pending' },
+    }).sort({ createdAt: -1 });
     res.json({ success: true, orders });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// ── ALL ORDERS — Admin ────────────────────────────────────────
+// ── ALL ORDERS — Admin (Confirmed / Paid Orders Only) ─────────
 orderRouter.get('/all', auth, isAdmin, requireDb, async (req, res) => {
   try {
-    const orders = await Order.find({}).sort({ createdAt: -1 });
+    const orders = await Order.find({ status: { $ne: 'pending' } }).sort({ createdAt: -1 });
     res.json({ orders });
   } catch (e) {
     res.status(500).json({ error: e.message });

@@ -33,3 +33,13 @@ services:
         sync: false
       - key: BAKERY_PINCODE
         value: "629802"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

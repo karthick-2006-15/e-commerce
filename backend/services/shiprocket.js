@@ -283,6 +283,53 @@ async function refreshOrderShipmentStatus(orderId) {
   return order;
 }
 
+/**
+ * Check prepaid courier serviceability from Kanyakumari bakery pickup (629802) to destination pincode.
+ */
+async function checkPincodeServiceability(pincode, weight = 0.5) {
+  const cleanPin = String(pincode || '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(cleanPin)) {
+    const err = new Error('Valid 6-digit Indian pincode is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const pickupPostcode = String(process.env.BAKERY_PINCODE || '629802').trim();
+  const safeWeight = Math.max(0.2, Number(weight) || 0.5);
+
+  const token = await getSRToken();
+  const r = await axios.get(`${SHIPROCKET_BASE}/courier/serviceability/`, {
+    params: {
+      pickup_postcode:   pickupPostcode,
+      delivery_postcode: cleanPin,
+      weight:            safeWeight,
+      cod:               0, // Prepaid only (Razorpay)
+    },
+    headers: { Authorization: `Bearer ${token}` },
+    timeout: 8000,
+  });
+
+  const couriers = (r.data?.data?.available_courier_companies || []).map(c => ({
+    id:            c.courier_company_id,
+    name:          c.courier_name,
+    estimatedDays: c.estimated_delivery_days || null,
+    etd:           c.etd || null,
+    freightCharge: Math.round(Number(c.freight_charge || c.rate || 0)),
+    rating:        c.rating || null,
+  })).sort((a, b) => a.freightCharge - b.freightCharge);
+
+  const cheapest = couriers[0] || null;
+  return {
+    pickupPincode:     pickupPostcode,
+    pincode:           cleanPin,
+    deliveryAvailable: couriers.length > 0,
+    couriersCount:     couriers.length,
+    shippingCharge:    cheapest ? cheapest.freightCharge : null,
+    estimatedDays:     cheapest ? cheapest.estimatedDays : null,
+    courierName:       cheapest ? cheapest.name : null,
+    couriers:          couriers.slice(0, 5),
+  };
+}
+
 module.exports = {
   SHIPROCKET_BASE,
   cleanPhone,
@@ -294,4 +341,5 @@ module.exports = {
   mapShiprocketStatusToOrderStatus,
   syncOrderToShiprocket,
   refreshOrderShipmentStatus,
+  checkPincodeServiceability,
 };

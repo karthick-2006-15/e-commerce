@@ -1,14 +1,20 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const { optionalAuth, auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const Order = require('../models/Order');
-const Product = require('../models/Product');
-const Coupon = require('../models/Coupon');
-const Counter = require('../models/Counter');
+const PaymentSession = require('../models/PaymentSession');
+const PaymentAuditLog = require('../models/PaymentAuditLog');
 const { calculateOrderTotals } = require('../utils/pricing');
-const { syncOrderToShiprocket } = require('../services/shiprocket');
-const { sendOrderStatusPush } = require('../services/push');
+const { checkPincodeServiceability, parseItemWeightKg } = require('../services/shiprocket');
+const { finalizePaidSession } = require('../services/orderFinalizer');
+const {
+  recordAuditLog,
+  handleOrphanCapturedPayment,
+  reconcileSingleSession,
+  runReconciliationSweep,
+} = require('../services/reconciliation');
 const {
   getRazorpayConfig,
   getRazorpayClient,
@@ -27,11 +33,15 @@ function validateAddress(address) {
   return null;
 }
 
+// ── CREATE TEMPORARY PAYMENT SESSION + RAZORPAY ORDER ─────────
 router.post('/create-order', optionalAuth, async (req, res) => {
   try {
-    const { orderData } = req.body;
+    const { orderData } = req.body || {};
     if (!orderData || !Array.isArray(orderData.items) || !orderData.items.length) {
       return res.status(400).json({ success: false, message: 'Invalid order data' });
+    }
+    if (orderData.paymentMethod && String(orderData.paymentMethod).toLowerCase() === 'cod') {
+      return res.status(400).json({ success: false, message: 'Cash on Delivery (COD) is not supported. Please pay online via Razorpay.' });
     }
 
     const addrErr = validateAddress(orderData.address);
@@ -46,22 +56,49 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } =
       await calculateOrderTotals(orderData.items, orderData.couponCode);
 
+    // Revalidate destination pincode serviceability via Shiprocket if configured
+    if (process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD) {
+      try {
+        const totalWeightKg = Math.max(
+          0.2,
+          Number(validatedItems.reduce((sum, i) => sum + parseItemWeightKg(i.weight) * (i.qty || 1), 0).toFixed(2))
+        );
+        const srCheck = await checkPincodeServiceability(orderData.address.pincode, totalWeightKg);
+        if (!srCheck.deliveryAvailable) {
+          return res.status(400).json({
+            success: false,
+            message: `Sorry, courier delivery is currently unavailable for pincode ${orderData.address.pincode}.`,
+          });
+        }
+      } catch (srErr) {
+        if (srErr.statusCode === 400) {
+          return res.status(400).json({ success: false, message: srErr.message });
+        }
+        console.warn('Shiprocket checkout serviceability check failed:', srErr.message);
+      }
+    }
+
     const { keyId, mode } = getRazorpayConfig();
     const idempotencyKey = (orderData.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim() || null;
 
     if (idempotencyKey) {
-      const existing = await Order.findOne({ idempotencyKey });
+      const existing = await PaymentSession.findOne({ idempotencyKey });
       if (existing) {
-        if (existing.status !== 'pending') {
+        if (existing.status === 'paid' && existing.orderId) {
           logSecurityEvent({ type: 'duplicate_payment_attempt', severity: 'warning', req, detail: `Duplicate checkout for confirmed order ${existing.orderId}` });
-          return res.status(409).json({ success: false, message: 'Order already placed for this checkout session', mongoOrderId: existing.orderId });
+          return res.status(409).json({
+            success: false,
+            message: 'Order already placed for this checkout session',
+            mongoOrderId: existing.orderId,
+            sessionId: existing.sessionId,
+          });
         }
-        if (existing.total === total && existing.payment?.razorpay_order_id) {
+        if (existing.status === 'created' && existing.total === total && existing.razorpayOrderId) {
           return res.json({
             success: true,
             idempotentReplay: true,
-            razorpayOrderId: existing.payment.razorpay_order_id,
-            mongoOrderId: existing.orderId,
+            sessionId: existing.sessionId,
+            razorpayOrderId: existing.razorpayOrderId,
             amount: existing.total,
             razorpayKeyId: keyId,
             razorpayMode: mode,
@@ -71,26 +108,20 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     }
 
     const instance = getRazorpayClient();
+    const sessionId = `PS-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-    const options = {
+    const rzpOrder = await instance.orders.create({
       amount: Math.round(total * 100),
       currency: 'INR',
-      receipt: 'rcpt_' + Date.now(),
-    };
-    const rzpOrder = await instance.orders.create(options);
+      receipt: sessionId,
+    });
 
-    const counter = await Counter.findOneAndUpdate(
-      { _id: 'orderId' },
-      { $inc: { seq: 1 } },
-      { returnDocument: 'after', upsert: true }
-    );
-    const orderId = `SWM-2024-${String(counter.seq + 125).padStart(5, '0')}`;
-
-    let order;
+    let session;
     try {
-      order = await Order.create({
-        orderId,
+      session = await PaymentSession.create({
+        sessionId,
         ...(idempotencyKey ? { idempotencyKey } : {}),
+        razorpayOrderId: rzpOrder.id,
         userId: req.user ? req.user.id : null,
         guestInfo: !req.user
           ? {
@@ -101,25 +132,24 @@ router.post('/create-order', optionalAuth, async (req, res) => {
           : null,
         items: validatedItems,
         address: orderData.address,
-        payment: { method: 'online', mode, razorpay_order_id: rzpOrder.id, status: 'pending' },
         deliverySlot: orderData.deliverySlot || '',
         subtotal,
         discount,
         couponCode,
         deliveryCharge,
         total,
-        status: 'pending',
-        estimatedDelivery: new Date(Date.now() + 4 * 3600000).toISOString(),
+        mode,
+        status: 'created',
       });
     } catch (createErr) {
       if (createErr.code === 11000 && idempotencyKey) {
-        const raced = await Order.findOne({ idempotencyKey });
-        if (raced && raced.payment?.razorpay_order_id) {
+        const raced = await PaymentSession.findOne({ idempotencyKey });
+        if (raced && raced.razorpayOrderId) {
           return res.json({
             success: true,
             idempotentReplay: true,
-            razorpayOrderId: raced.payment.razorpay_order_id,
-            mongoOrderId: raced.orderId,
+            sessionId: raced.sessionId,
+            razorpayOrderId: raced.razorpayOrderId,
             amount: raced.total,
             razorpayKeyId: keyId,
             razorpayMode: mode,
@@ -129,10 +159,11 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       throw createErr;
     }
 
+    // IMPORTANT: No Order is created yet. Order is ONLY created after verified payment!
     res.json({
       success: true,
+      sessionId: session.sessionId,
       razorpayOrderId: rzpOrder.id,
-      mongoOrderId: order.orderId,
       amount: total,
       razorpayKeyId: keyId,
       razorpayMode: mode,
@@ -143,6 +174,7 @@ router.post('/create-order', optionalAuth, async (req, res) => {
   }
 });
 
+// ── RAZORPAY WEBHOOK (Authoritative Async Confirmation) ───────
 router.post('/webhook', async (req, res) => {
   const signature = req.headers['x-razorpay-signature'];
   if (!signature) return res.status(400).send('No signature');
@@ -156,122 +188,329 @@ router.post('/webhook', async (req, res) => {
   const payment = req.body?.payload?.payment?.entity;
   const rzpOrderId = payment?.order_id;
 
-  if (event === 'payment.captured' && rzpOrderId) {
+  if (event === 'payment.captured' && rzpOrderId && payment?.id) {
+    const txTime = payment.created_at ? new Date(payment.created_at * 1000) : new Date();
     try {
-      const existing = await Order.findOne({ 'payment.razorpay_order_id': rzpOrderId });
-      if (existing && existing.status === 'pending') {
-        if (payment.currency && payment.currency !== 'INR') {
-          logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Currency mismatch: ${payment.currency}` });
-          return res.status(400).send('Currency mismatch');
-        }
-        if (payment.amount && payment.amount !== Math.round(existing.total * 100)) {
-          logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Amount mismatch for ${existing.orderId}` });
-          return res.status(400).send('Amount mismatch');
-        }
-        // Atomic transition prevents double stock deduction on concurrent webhooks
-        const order = await Order.findOneAndUpdate(
-          { _id: existing._id, status: 'pending', stockDeducted: { $ne: true } },
-          {
-            $set: {
-              status: 'confirmed',
-              stockDeducted: true,
-              'payment.status': 'captured',
-              'payment.razorpay_payment_id': payment.id,
-            },
-          },
-          { returnDocument: 'after' }
-        );
-        if (order) {
-          for (const item of order.items || []) {
-            await Product.findOneAndUpdate(
-              { _id: item.id, stock: { $gte: item.qty || 1 } },
-              { $inc: { stock: -(item.qty || 1) } }
-            );
-          }
-          if (order.couponCode) {
-            await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } });
-          }
-          const sr = await syncOrderToShiprocket(order.orderId);
-          if (!sr.synced && sr.error) {
-            logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
-          }
-          sendOrderStatusPush(order).catch(() => {});
-        }
-      }
+      const existingSession = await PaymentSession.findOne({ razorpayOrderId: rzpOrderId }).lean();
+      const prevStatus = existingSession?.status || 'missing';
+      const prevRec = existingSession?.reconciliationStatus || 'none';
+      const isDelayedOrRecovered = Boolean(
+        existingSession && (existingSession.status === 'failed' || existingSession.status === 'expired' || (Date.now() - new Date(existingSession.createdAt).getTime() > 120000))
+      );
+
+      const { order, alreadyConfirmed } = await finalizePaidSession({
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: payment.id,
+        verifiedAmountPaise: payment.amount,
+        verifiedCurrency: payment.currency,
+        paymentTimestamp: txTime,
+        isRecovered: isDelayedOrRecovered,
+        reconciledBy: 'webhook',
+        req,
+      });
+
+      await recordAuditLog({
+        paymentId: payment.id,
+        sessionId: existingSession?.sessionId || null,
+        razorpayOrderId: rzpOrderId,
+        orderId: order?.orderId || null,
+        previousStatus: prevStatus,
+        newStatus: 'paid',
+        previousReconciliationStatus: prevRec,
+        newReconciliationStatus: isDelayedOrRecovered ? 'reconciled' : 'none',
+        result: alreadyConfirmed ? 'already_confirmed' : 'reconciled',
+        trigger: 'webhook',
+      });
     } catch (e) {
-      console.error('Webhook captured error:', e);
+      if (e.statusCode === 404) {
+        // Captured payment with missing internal PaymentSession -> flag for manual investigation!
+        await handleOrphanCapturedPayment({
+          razorpayOrderId: rzpOrderId,
+          razorpayPaymentId: payment.id,
+          amountPaise: payment.amount,
+          currency: payment.currency,
+          paymentTimestamp: txTime,
+          email: payment.email || null,
+          phone: payment.contact || null,
+          trigger: 'webhook',
+        }).catch(() => {});
+        return res.json({ status: 'flagged_for_investigation' });
+      }
+      if (e.statusCode === 400) {
+        await recordAuditLog({
+          paymentId: payment.id,
+          razorpayOrderId: rzpOrderId,
+          result: 'flagged_investigation',
+          errorDetails: e.message,
+          trigger: 'webhook',
+        });
+        return res.status(400).send(e.message);
+      }
+      console.error('Webhook captured error:', e.message);
     }
   } else if (event === 'payment.failed' && rzpOrderId) {
     try {
-      const order = await Order.findOne({ 'payment.razorpay_order_id': rzpOrderId });
-      if (order && order.status === 'pending') {
-        order.payment = {
-          ...order.payment,
-          status: 'failed',
-          razorpay_payment_id: payment.id || order.payment?.razorpay_payment_id,
-          error: payment.error_description || payment.error_reason || 'Payment failed',
-        };
-        await order.save();
-      }
+      const reason = payment.error_description || payment.error_reason || 'Payment failed';
+      const updated = await PaymentSession.findOneAndUpdate(
+        { razorpayOrderId: rzpOrderId, status: { $in: ['created', 'failed'] }, orderId: null },
+        {
+          $set: {
+            status: 'failed',
+            razorpayStatus: 'failed',
+            reconciliationStatus: 'failed',
+            razorpayPaymentId: payment.id || null,
+            paymentTimestamp: payment.created_at ? new Date(payment.created_at * 1000) : new Date(),
+            failureReason: reason,
+            lastError: reason,
+            lastVerifiedAt: new Date(),
+          },
+        }
+      );
+      await recordAuditLog({
+        paymentId: payment.id || null,
+        sessionId: updated?.sessionId || null,
+        razorpayOrderId: rzpOrderId,
+        previousStatus: updated?.status || 'unknown',
+        newStatus: 'failed',
+        previousReconciliationStatus: updated?.reconciliationStatus || 'none',
+        newReconciliationStatus: 'failed',
+        result: 'verified_no_capture',
+        errorDetails: reason,
+        trigger: 'webhook',
+      });
     } catch (e) {
-      console.error('Webhook failed-payment error:', e);
+      console.error('Webhook failed-payment error:', e.message);
     }
   }
 
   res.json({ status: 'ok' });
 });
 
-// ── RECONCILE UNCERTAIN PAYMENT (Admin) ───────────────────────
-router.post('/reconcile/:orderId', auth, isAdmin, requireDb, async (req, res) => {
+// ── RECONCILE UNCERTAIN PAYMENT (Customer Session) ────────────
+router.post('/reconcile-session', optionalAuth, requireDb, async (req, res) => {
   try {
-    const order = await Order.findOne({ orderId: req.params.orderId });
-    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-    if (!order.payment?.razorpay_order_id) {
-      return res.status(400).json({ success: false, message: 'Order has no Razorpay order ID' });
+    const { sessionId, razorpayOrderId, idempotencyKey } = req.body || {};
+    if (!sessionId && !razorpayOrderId && !idempotencyKey) {
+      return res.status(400).json({ success: false, message: 'sessionId, razorpayOrderId, or idempotencyKey is required' });
     }
-    if (order.status === 'confirmed' && order.stockDeducted) {
-      return res.json({ success: true, reconciled: false, message: 'Order already confirmed', order });
-    }
+    const query = sessionId
+      ? { sessionId: String(sessionId).trim() }
+      : (razorpayOrderId ? { razorpayOrderId: String(razorpayOrderId).trim() } : { idempotencyKey: String(idempotencyKey).trim() });
 
-    const rzp = getRazorpayClient();
-    const paymentsRes = await rzp.orders.fetchPayments(order.payment.razorpay_order_id);
-    const captured = (paymentsRes?.items || []).find(
-      p => p.status === 'captured' && p.currency === 'INR' && p.amount === Math.round(order.total * 100)
-    );
-    if (!captured) {
-      return res.json({ success: true, reconciled: false, message: 'No matching captured Razorpay payment found', order });
-    }
+    const session = await PaymentSession.findOne(query);
+    if (!session) return res.status(404).json({ success: false, message: 'Payment session not found' });
 
-    const confirmed = await Order.findOneAndUpdate(
-      { _id: order._id, status: 'pending', stockDeducted: { $ne: true } },
-      {
-        $set: {
-          status: 'confirmed',
-          stockDeducted: true,
-          'payment.status': 'captured',
-          'payment.razorpay_payment_id': captured.id,
-        },
-      },
-      { returnDocument: 'after' }
-    );
-
-    if (confirmed) {
-      for (const item of confirmed.items || []) {
-        await Product.findOneAndUpdate(
-          { _id: item.id, stock: { $gte: item.qty || 1 } },
-          { $inc: { stock: -(item.qty || 1) } }
-        );
-      }
-      if (confirmed.couponCode) {
-        await Coupon.findOneAndUpdate({ code: confirmed.couponCode }, { $inc: { uses: 1 } });
-      }
-      await syncOrderToShiprocket(confirmed.orderId);
-      sendOrderStatusPush(confirmed).catch(() => {});
+    const isOwner = req.user && session.userId && String(session.userId) === String(req.user.id);
+    const isAdminUser = req.user && req.user.role === 'admin';
+    const idemMatch = idempotencyKey && session.idempotencyKey && String(idempotencyKey).trim() === String(session.idempotencyKey).trim();
+    if (!isOwner && !isAdminUser && !idemMatch) {
+      return res.status(403).json({ success: false, message: 'Not authorized to reconcile this payment session' });
     }
 
-    res.json({ success: true, reconciled: true, order: confirmed || order });
+    if (session.status === 'paid' && session.orderId) {
+      const confirmedOrder = await Order.findOne({ orderId: session.orderId });
+      return res.json({ success: true, reconciled: false, alreadyConfirmed: true, order: confirmedOrder });
+    }
+
+    const result = await reconcileSingleSession(session, {
+      trigger: 'customer_reconcile',
+      req,
+    });
+    if (result.order) {
+      return res.json({ success: true, reconciled: Boolean(result.reconciled), alreadyConfirmed: true, order: result.order });
+    }
+    res.json({ success: true, reconciled: false, alreadyConfirmed: false, sessionStatus: result.session?.status || session.status });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ── RESTRICTED ADMIN PAYMENT-SESSION MONITOR ──────────────────
+router.get('/sessions', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const sessions = await PaymentSession.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    res.json({ success: true, sessions });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN RECONCILIATION MONITOR: SUMMARY & FILTERED TABLE ────
+router.get('/reconciliation/summary', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const filter = String(req.query.filter || 'all').toLowerCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+
+    const allSessions = await PaymentSession.find({}).sort({ createdAt: -1 }).limit(300).lean();
+
+    const summary = {
+      totalTransactions: allSessions.length,
+      capturedPayments: allSessions.filter(s => s.razorpayStatus === 'captured' || s.status === 'paid').length,
+      awaitingVerification: allSessions.filter(s => !s.orderId && ['created', 'processing'].includes(s.status) && s.reconciliationStatus !== 'manual_investigation' && s.razorpayStatus !== 'captured').length,
+      capturedWithoutOrder: allSessions.filter(s => (s.razorpayStatus === 'captured') && !s.orderId).length,
+      failedPayments: allSessions.filter(s => s.status === 'failed' && s.reconciliationStatus !== 'manual_investigation' && s.razorpayStatus !== 'captured').length,
+      reconciledPayments: allSessions.filter(s => s.reconciliationStatus === 'reconciled').length,
+      manualInvestigation: allSessions.filter(s => s.reconciliationStatus === 'manual_investigation').length,
+    };
+
+    let filtered = allSessions;
+    if (filter === 'captured') {
+      filtered = allSessions.filter(s => s.razorpayStatus === 'captured' || s.status === 'paid');
+    } else if (filter === 'pending') {
+      filtered = allSessions.filter(s => !s.orderId && ['created', 'processing'].includes(s.status) && s.reconciliationStatus !== 'manual_investigation');
+    } else if (filter === 'failed') {
+      filtered = allSessions.filter(s => s.status === 'failed' || s.razorpayStatus === 'failed');
+    } else if (filter === 'required') {
+      filtered = allSessions.filter(s =>
+        s.reconciliationStatus === 'required' ||
+        s.reconciliationStatus === 'manual_investigation' ||
+        (s.razorpayStatus === 'captured' && !s.orderId)
+      );
+    } else if (filter === 'reconciled') {
+      filtered = allSessions.filter(s => s.reconciliationStatus === 'reconciled');
+    } else if (filter === 'investigation') {
+      filtered = allSessions.filter(s => s.reconciliationStatus === 'manual_investigation');
+    }
+
+    if (q) {
+      filtered = filtered.filter(s => {
+        const hay = [
+          s.sessionId,
+          s.razorpayPaymentId,
+          s.razorpayOrderId,
+          s.orderId,
+          s.address?.firstName,
+          s.address?.lastName,
+          s.address?.email,
+          s.address?.phone,
+          s.guestInfo?.name,
+          s.guestInfo?.email,
+          s.guestInfo?.phone,
+        ].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    const transactions = filtered.map(s => ({
+      sessionId: s.sessionId,
+      razorpayPaymentId: s.razorpayPaymentId || null,
+      razorpayOrderId: s.razorpayOrderId,
+      customerName: `${s.address?.firstName || s.guestInfo?.name || 'Customer'} ${s.address?.lastName || ''}`.trim(),
+      customerEmail: s.address?.email || s.guestInfo?.email || '',
+      customerPhone: s.address?.phone || s.guestInfo?.phone || '',
+      amount: s.total,
+      currency: s.currency || 'INR',
+      paymentStatus: s.razorpayStatus || (s.status === 'paid' ? 'captured' : s.status),
+      sessionStatus: s.status,
+      orderId: s.orderId || null,
+      paymentTimestamp: s.paymentTimestamp || s.createdAt,
+      reconciliationStatus: s.reconciliationStatus || 'none',
+      reconciledAt: s.reconciledAt || null,
+      reconciledBy: s.reconciledBy || null,
+      lastVerifiedAt: s.lastVerifiedAt || null,
+      retryCount: s.retryCount || 0,
+      lastError: s.lastError || s.failureReason || null,
+      needsInvestigationReason: s.needsInvestigationReason || null,
+      isOrphanPayment: Boolean(s.isOrphanPayment),
+      createdAt: s.createdAt,
+    }));
+
+    res.json({ success: true, summary, transactions });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN RECONCILIATION AUDIT LOGS ───────────────────────────
+router.get('/reconciliation/logs', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const query = {};
+    if (req.query.sessionId) query.sessionId = String(req.query.sessionId).trim();
+    if (req.query.razorpayOrderId) query.razorpayOrderId = String(req.query.razorpayOrderId).trim();
+    const logs = await PaymentAuditLog.find(query).sort({ processedAt: -1 }).limit(100).lean();
+    res.json({ success: true, logs });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN MANUAL SWEEP TRIGGER ────────────────────────────────
+router.post('/reconciliation/run-sweep', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const result = await runReconciliationSweep({ limit: 50, ignoreSchedule: true });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN SINGLE TRANSACTION DETAIL & AUDIT HISTORY ───────────
+router.get('/reconciliation/:id', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const session = await PaymentSession.findOne({
+      $or: [{ sessionId: id }, { razorpayOrderId: id }, { razorpayPaymentId: id }, { orderId: id }],
+    }).lean();
+    if (!session) return res.status(404).json({ success: false, message: 'Payment transaction not found' });
+
+    const [logs, order] = await Promise.all([
+      PaymentAuditLog.find({
+        $or: [{ sessionId: session.sessionId }, { razorpayOrderId: session.razorpayOrderId }],
+      }).sort({ processedAt: -1 }).limit(50).lean(),
+      session.orderId ? Order.findOne({ orderId: session.orderId }).lean() : Promise.resolve(null),
+    ]);
+
+    res.json({ success: true, session, order, logs });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN INDEPENDENT RAZORPAY VERIFY (NO BLIND MARK-PAID) ────
+router.post('/reconciliation/:id/verify', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const result = await reconcileSingleSession(id, {
+      trigger: 'manual',
+      adminUser: req.user,
+      req,
+      verifyOnly: true,
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ── ADMIN MANUAL RECONCILE (VERIFIES WITH RAZORPAY FIRST) ─────
+router.post('/reconciliation/:id/reconcile', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const result = await reconcileSingleSession(id, {
+      trigger: 'manual',
+      adminUser: req.user,
+      req,
+      verifyOnly: false,
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ── RECONCILE UNCERTAIN PAYMENT (Admin legacy alias) ──────────
+router.post('/reconcile/:sessionOrOrderId', auth, isAdmin, requireDb, async (req, res) => {
+  try {
+    const id = String(req.params.sessionOrOrderId || '').trim();
+    const result = await reconcileSingleSession(id, {
+      trigger: 'manual',
+      adminUser: req.user,
+      req,
+      verifyOnly: false,
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
