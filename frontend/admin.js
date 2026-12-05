@@ -468,9 +468,14 @@ async function openProductModal(id = null) {
     document.getElementById('p-desc').value     = p.desc || p.description || '';
     document.getElementById('p-ingredients').value = p.ingredients || '';
     document.getElementById('p-tags').value     = (p.tags || []).join(', ');
+    if (document.getElementById('p-slug')) document.getElementById('p-slug').value = p.slug || '';
+    if (document.getElementById('p-seo-title')) document.getElementById('p-seo-title').value = p.seoTitle || '';
+    if (document.getElementById('p-seo-desc')) document.getElementById('p-seo-desc').value = p.seoDescription || '';
+    if (document.getElementById('p-image-alt')) document.getElementById('p-image-alt').value = p.imageAlt || '';
+    if (document.getElementById('p-seo-content')) document.getElementById('p-seo-content').value = p.seoContent || '';
     if (p.image) setImagePreview(p.image, p.image.startsWith('data:') ? 'Uploaded file' : 'URL: ' + p.image.slice(0,40) + '…');
   } else {
-    ['p-name','p-price','p-oldprice','p-weight','p-badge','p-rating','p-emoji','p-desc','p-ingredients','p-tags'].forEach(fid => document.getElementById(fid).value = '');
+    ['p-name','p-price','p-oldprice','p-weight','p-badge','p-rating','p-emoji','p-desc','p-ingredients','p-tags','p-slug','p-seo-title','p-seo-desc','p-image-alt','p-seo-content'].forEach(fid => { const el = document.getElementById(fid); if (el) el.value = ''; });
   }
   openModal('productModal');
 }
@@ -501,6 +506,11 @@ async function saveProduct() {
     desc:      document.getElementById('p-desc').value.trim(),
     ingredients: document.getElementById('p-ingredients').value.trim(),
     tags:      document.getElementById('p-tags').value.split(',').map(t => t.trim()).filter(Boolean),
+    slug:      (document.getElementById('p-slug')?.value || '').trim(),
+    seoTitle:  (document.getElementById('p-seo-title')?.value || '').trim(),
+    seoDescription: (document.getElementById('p-seo-desc')?.value || '').trim(),
+    imageAlt:  (document.getElementById('p-image-alt')?.value || '').trim(),
+    seoContent:(document.getElementById('p-seo-content')?.value || '').trim(),
   };
 
   try {
@@ -904,6 +914,7 @@ function openCatModal() {
   document.getElementById('cat-name').value = '';
   document.getElementById('cat-emoji').value = '';
   document.getElementById('cat-img-url').value = '';
+  ['cat-slug','cat-seo-title','cat-seo-desc','cat-intro'].forEach(fid => { const el = document.getElementById(fid); if (el) el.value = ''; });
   openModal('catModal');
 }
 
@@ -946,7 +957,15 @@ async function saveCategory() {
   if (!name) { toast('Category name required', 'red'); return; }
   const urlFieldValue = document.getElementById('cat-img-url').value.trim();
   const image = catImageData || (urlFieldValue.startsWith('http') ? urlFieldValue : '');
-  const payload = { name, emoji, image };
+  const payload = {
+    name,
+    emoji,
+    image,
+    slug: (document.getElementById('cat-slug')?.value || '').trim() || undefined,
+    seoTitle: (document.getElementById('cat-seo-title')?.value || '').trim(),
+    seoDescription: (document.getElementById('cat-seo-desc')?.value || '').trim(),
+    introText: (document.getElementById('cat-intro')?.value || '').trim(),
+  };
   try {
     const res = await fetch(`${API_BASE}/categories`, {
       method: 'POST',

@@ -105,8 +105,8 @@ let _currentPage = 'home';
 
 const PAGE_SEO = {
   home: {
-    title: 'Swamy Bakery — Fresh Snacks, Sweets & Bakery Delivery in Neyyoor, Monday Market & Kanyakumari',
-    desc: 'Swamy Bakery in Neyyoor & Monday Market, Kanyakumari, Tamil Nadu — Order fresh traditional snacks, banana chips, murukku, mixture, and sweets online since 2000.',
+    title: 'Swamy Bakery | Authentic Kanyakumari Snacks & Traditional Sweets',
+    desc: 'Shop authentic Kanyakumari snacks, Nendran banana chips, traditional murukku and local favourites online from Swamy Bakery.',
     path: '/',
   },
   shop: {
@@ -151,10 +151,15 @@ const KUMARI_SPECIAL_META = {
   slug: 'kumari-special',
   displayHeading: 'Kanyakumari Special',
   eyebrow: 'A TASTE OF OUR HOMELAND',
-  seoTitle: 'Kumari Special Snacks | Swamy Bakery',
-  seoDescription: 'Discover authentic Kanyakumari special snacks, banana chips and traditional favourites from Swamy Bakery.',
+  seoTitle: 'Kanyakumari Special Snacks Online | Swamy Bakery',
+  seoDescription: 'Explore authentic Kanyakumari special snacks, traditional banana chips, murukku and local favourites from Swamy Bakery.',
   image: '/assets/hero-kanyakumari.webp',
 };
+
+function getProductSlug(p) {
+  if (!p) return '';
+  return p.slug || slugifyCategory(p.name || '') || String(p._id || p.id || '');
+}
 
 let _activeCategorySlug = null;
 
@@ -289,6 +294,8 @@ function updateSeoForCategory(catMeta, products = []) {
   setMetaTag('meta[property="og:url"]', 'content', canonical);
   setMetaTag('meta[property="og:image"]', 'content', ogImg);
   setMetaTag('meta[name="twitter:title"]', 'content', title);
+  setMetaTag('meta[name="twitter:description"]', 'content', desc);
+  setMetaTag('meta[name="twitter:image"]', 'content', ogImg);
 
   const existingProdLd = document.getElementById('dynamicProductSchema');
   if (existingProdLd) existingProdLd.remove();
@@ -329,8 +336,8 @@ function updateSeoForCategory(catMeta, products = []) {
             '@type': 'Offer',
             priceCurrency: 'INR',
             price: getPriceByWeight(p.pricePerKg || p.price || 0, 250),
-            availability: Number(p.stock ?? 10) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-            url: `${origin}/#product-${getProductId(p)}`,
+            availability: Number(p.stock ?? 0) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+            url: `${origin}/product/${getProductSlug(p)}`,
           },
         },
       })),
@@ -357,31 +364,62 @@ function updateSeoForPage(page, product = null) {
   const existingProdLd = document.getElementById('dynamicProductSchema');
   if (product) {
     const unit250 = getPriceByWeight(product.pricePerKg || product.price || 0, 250);
-    title = `${product.name} — Buy Fresh Online | Swamy Bakery Kanyakumari`;
-    desc = (product.description || product.desc || `Order fresh ${product.name} from Swamy Bakery in Neyyoor & Monday Market, Kanyakumari, Tamil Nadu.`).slice(0, 155);
-    canonical = `${origin}/#product-${getProductId(product)}`;
+    const pSlug = getProductSlug(product);
+    const ogImg = product.image
+      ? (product.image.startsWith('http') ? product.image : `${origin}${product.image.startsWith('/') ? '' : '/'}${product.image}`)
+      : `${origin}/logo.png`;
+    title = product.seoTitle || `${product.name} Online | Swamy Bakery`;
+    desc = (product.seoDescription || product.description || product.desc || `Order fresh ${product.name} online from Swamy Bakery in Monday Market, Neyyoor, Kanyakumari.`).slice(0, 160);
+    canonical = `${origin}/product/${pSlug}`;
+    const primaryCat = getProductCategoryNames(product)[0] || product.category || 'Snacks';
+    const primaryCatSlug = slugifyCategory(primaryCat);
+    const breadcrumb = {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+        { '@type': 'ListItem', position: 2, name: primaryCat, item: `${origin}/category/${primaryCatSlug}` },
+        { '@type': 'ListItem', position: 3, name: product.name, item: canonical },
+      ],
+    };
     const schema = {
       '@context': 'https://schema.org',
       '@type': 'Product',
       name: product.name,
       description: desc,
-      image: product.image ? (product.image.startsWith('http') ? product.image : `${origin}${product.image.startsWith('/') ? '' : '/'}${product.image}`) : `${origin}/logo.png`,
+      sku: `SWM-${String(getProductId(product)).slice(-8).toUpperCase()}`,
+      image: [ogImg],
       brand: { '@type': 'Brand', name: 'Swamy Bakery' },
+      category: primaryCat,
       offers: {
         '@type': 'Offer',
         priceCurrency: 'INR',
         price: unit250,
-        availability: Number(product.stock ?? 10) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        availability: Number(product.stock ?? 0) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        itemCondition: 'https://schema.org/NewCondition',
         url: canonical,
       },
     };
+    if (Number(product.reviews || 0) > 0 && Number(product.rating || 0) > 0) {
+      schema.aggregateRating = {
+        '@type': 'AggregateRating',
+        ratingValue: Number(product.rating),
+        reviewCount: Number(product.reviews),
+      };
+    }
     const scriptEl = existingProdLd || document.createElement('script');
     scriptEl.id = 'dynamicProductSchema';
     scriptEl.type = 'application/ld+json';
-    scriptEl.textContent = JSON.stringify(schema);
+    scriptEl.textContent = JSON.stringify([breadcrumb, schema]);
     if (!existingProdLd) document.head.appendChild(scriptEl);
+    setMetaTag('meta[property="og:image"]', 'content', ogImg);
+    setMetaTag('meta[property="og:type"]', 'content', 'product');
+    setMetaTag('meta[name="twitter:image"]', 'content', ogImg);
   } else if (existingProdLd) {
     existingProdLd.remove();
+    setMetaTag('meta[property="og:image"]', 'content', `${origin}/logo.png`);
+    setMetaTag('meta[property="og:type"]', 'content', 'website');
+    setMetaTag('meta[name="twitter:image"]', 'content', `${origin}/logo.png`);
   }
 
   document.title = title;
@@ -391,8 +429,8 @@ function updateSeoForPage(page, product = null) {
   setMetaTag('meta[property="og:title"]', 'content', title);
   setMetaTag('meta[property="og:description"]', 'content', desc);
   setMetaTag('meta[property="og:url"]', 'content', canonical);
-  setMetaTag('meta[property="og:image"]', 'content', `${origin}/logo.png`);
   setMetaTag('meta[name="twitter:title"]', 'content', title);
+  setMetaTag('meta[name="twitter:description"]', 'content', desc);
 }
 
 function navigate(page, opts = {}) {
@@ -1080,10 +1118,10 @@ async function openProduct(pid, opts = {}) {
   closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
   currentQty = 1;
   currentDetailWeight = getSelectedProductWeight(pid);
-  let p = allProducts.find(x => String(x._id || x.id) === String(pid));
+  let p = allProducts.find(x => String(x._id || x.id) === String(pid) || getProductSlug(x) === String(pid).toLowerCase());
   if (!p) {
     try {
-      const data = await apiFetch('/products/' + pid);
+      const data = await apiFetch('/products/' + encodeURIComponent(pid));
       if (data.success) p = data.product;
     } catch {}
   }
@@ -1093,16 +1131,19 @@ async function openProduct(pid, opts = {}) {
     return;
   }
   currentProduct = p;
-  
+  const resolvedId = String(p._id || p.id || pid);
+  const resolvedSlug = getProductSlug(p);
+  currentDetailWeight = getSelectedProductWeight(resolvedId);
+
   // Track recently viewed
   let recent = JSON.parse(localStorage.getItem('swamy_recent') || '[]');
-  recent = recent.filter(id => id !== String(pid));
-  recent.unshift(String(pid));
+  recent = recent.filter(id => id !== resolvedId);
+  recent.unshift(resolvedId);
   if(recent.length > 8) recent.pop();
   localStorage.setItem('swamy_recent', JSON.stringify(recent));
 
   if (!opts.fromPopstate) {
-    history.pushState({ page: 'product', pid: String(pid) }, '', '/#product-' + pid);
+    history.pushState({ page: 'product', pid: resolvedId, slug: resolvedSlug }, '', '/product/' + encodeURIComponent(resolvedSlug));
   }
   _currentPage = 'product';
   document.querySelectorAll('.page').forEach(pg => pg.classList.remove('active'));
@@ -1129,6 +1170,7 @@ async function openProduct(pid, opts = {}) {
     if (p.image) {
       mainImg.style.display = 'block';
       mainImg.src = p.image;
+      mainImg.alt = p.imageAlt || `${p.name} — Fresh Kanyakumari Snack | Swamy Bakery`;
       mainImg.onerror = function() {
         this.style.display = 'none';
         if (!this.parentElement.querySelector('.pdp-img-fallback')) {
@@ -3101,6 +3143,14 @@ const PATHNAME_TO_ROUTE = {
 };
 
 function applyHashRoute(hashStr, isBoot = false) {
+  // Check clean SEO product path (e.g. /product/banana-chips)
+  const prodMatch = cleanPath.match(/^\/product\/([^/?#]+)$/i);
+  if (prodMatch && prodMatch[1] && (!hashStr || isBoot)) {
+    const slugOrId = decodeURIComponent(prodMatch[1]);
+    openProduct(slugOrId, { fromPopstate: true });
+    return;
+  }
+
   // Check clean SEO category path first (e.g. /category/kumari-special)
   const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
   const catMatch = cleanPath.match(/^\/category\/([^/?#]+)$/i);

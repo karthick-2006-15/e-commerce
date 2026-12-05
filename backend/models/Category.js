@@ -14,6 +14,7 @@ const categorySchema = new mongoose.Schema({
   displayHeading: { type: String, default: '', trim: true },
   seoTitle:       { type: String, default: '', trim: true },
   seoDescription: { type: String, default: '', trim: true },
+  introText:      { type: String, default: '', trim: true },
   emoji:          { type: String, default: '📦' },
   image:          { type: String, default: '' },
 }, { timestamps: true });

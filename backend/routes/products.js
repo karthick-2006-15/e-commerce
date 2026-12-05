@@ -29,6 +29,11 @@ function normalizeProductResponse(p, catMapById = new Map()) {
 
   return {
     ...p,
+    slug: p.slug || Product.slugify(p.name),
+    seoTitle: p.seoTitle || '',
+    seoDescription: p.seoDescription || '',
+    imageAlt: p.imageAlt || '',
+    seoContent: p.seoContent || '',
     category: p.category || categoryNames[0] || 'General',
     categories: rawIds,
     categoryNames,
@@ -229,13 +234,13 @@ router.get('/', requireDb, async (req, res) => {
   }
 });
 
-// ── GET SINGLE PRODUCT ───────────────────────────────────────
+// ── GET SINGLE PRODUCT (by ObjectId or SEO slug) ─────────────
 router.get('/:id', requireDb, async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(404).json({ success: false, message: 'Product not found' });
-    }
-    const cacheKey = `products:id:${req.params.id}`;
+    const param = String(req.params.id || '').trim();
+    if (!param) return res.status(404).json({ success: false, message: 'Product not found' });
+
+    const cacheKey = `products:id:${param.toLowerCase()}`;
     const cached = getCache(cacheKey);
     if (cached) {
       res.set('Cache-Control', 'public, max-age=30');
@@ -243,7 +248,21 @@ router.get('/:id', requireDb, async (req, res) => {
       return res.json(cached);
     }
 
-    const rawProduct = await Product.findById(req.params.id).lean();
+    let rawProduct = null;
+    if (mongoose.Types.ObjectId.isValid(param)) {
+      rawProduct = await Product.findById(param).lean();
+    }
+    if (!rawProduct) {
+      const slugCandidate = Product.slugify(param);
+      if (slugCandidate) {
+        rawProduct = await Product.findOne({ slug: slugCandidate }).lean();
+        if (!rawProduct) {
+          const allProds = await Product.find({}).select('name slug').lean();
+          const matched = allProds.find(p => Product.slugify(p.name) === slugCandidate);
+          if (matched) rawProduct = await Product.findById(matched._id).lean();
+        }
+      }
+    }
     if (!rawProduct) return res.status(404).json({ success: false, message: 'Product not found' });
     const allCats = Array.isArray(rawProduct.categories) && rawProduct.categories.length
       ? await Category.find({ _id: { $in: rawProduct.categories } }).select('name slug').lean()
@@ -261,10 +280,33 @@ router.get('/:id', requireDb, async (req, res) => {
   }
 });
 
+async function resolveUniqueProductSlug(rawSlug, productName, excludeId = null) {
+  const isCustom = Boolean(rawSlug && String(rawSlug).trim());
+  const baseSlug = Product.slugify(isCustom ? rawSlug : productName);
+  if (!baseSlug) return { error: 'Valid URL slug could not be generated from product name' };
+
+  const clashQuery = excludeId
+    ? { slug: baseSlug, _id: { $ne: excludeId } }
+    : { slug: baseSlug };
+  const clash = await Product.findOne(clashQuery).select('_id').lean();
+  if (!clash) return { slug: baseSlug };
+  if (isCustom) {
+    return { error: `Product slug "${baseSlug}" is already in use. Please choose a unique slug.`, statusCode: 409 };
+  }
+  for (let i = 2; i <= 50; i++) {
+    const candidate = `${baseSlug}-${i}`;
+    const q = excludeId ? { slug: candidate, _id: { $ne: excludeId } } : { slug: candidate };
+    if (!(await Product.findOne(q).select('_id').lean())) {
+      return { slug: candidate };
+    }
+  }
+  return { slug: `${baseSlug}-${Date.now().toString(36)}` };
+}
+
 // ── ADD PRODUCT ──────────────────────────────────────────────
 router.post('/', auth, isAdmin, async (req, res) => {
   try {
-    const { name, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
+    const { name, slug, seoTitle, seoDescription, imageAlt, seoContent, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
     const parsedPrice = parseFloat(pricePerKg ?? price);
     if (!name || !String(name).trim() || Number.isNaN(parsedPrice) || parsedPrice <= 0) {
       return res.status(400).json({ success: false, message: 'Valid name and positive price are required' });
@@ -282,10 +324,20 @@ router.post('/', auth, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, message: catResolution.error });
     }
 
+    const slugRes = await resolveUniqueProductSlug(slug, name, null);
+    if (slugRes.error) {
+      return res.status(slugRes.statusCode || 400).json({ success: false, message: slugRes.error });
+    }
+
     const storedImage = image ? persistImageIfBase64(image, name) : '';
 
     const created = await Product.create({
       name:          String(name).trim(),
+      slug:          slugRes.slug,
+      seoTitle:      seoTitle ? String(seoTitle).trim() : '',
+      seoDescription:seoDescription ? String(seoDescription).trim() : '',
+      imageAlt:      imageAlt ? String(imageAlt).trim() : '',
+      seoContent:    seoContent ? String(seoContent).trim() : '',
       category:      catResolution.category,
       categories:    catResolution.categories,
       categoryNames: catResolution.categoryNames,
@@ -306,6 +358,7 @@ router.post('/', auth, isAdmin, async (req, res) => {
     });
     invalidateCache('products');
     invalidateCache('categories');
+    invalidateCache('seo');
     res.status(201).json({ success: true, product: created });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -318,7 +371,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
-    const { name, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
+    const { name, slug, seoTitle, seoDescription, imageAlt, seoContent, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
     const parsedPrice = (pricePerKg ?? price) !== undefined ? parseFloat(pricePerKg ?? price) : undefined;
     if (parsedPrice !== undefined && (Number.isNaN(parsedPrice) || parsedPrice <= 0)) {
       return res.status(400).json({ success: false, message: 'Price must be a positive number' });
@@ -336,12 +389,26 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, message: catResolution.error });
     }
 
+    let resolvedSlug;
+    if (slug !== undefined && String(slug).trim()) {
+      const slugRes = await resolveUniqueProductSlug(slug, name || '', req.params.id);
+      if (slugRes.error) {
+        return res.status(slugRes.statusCode || 400).json({ success: false, message: slugRes.error });
+      }
+      resolvedSlug = slugRes.slug;
+    }
+
     const storedImage = image !== undefined ? (image ? persistImageIfBase64(image, name || req.params.id) : '') : undefined;
 
     const updated = await Product.findByIdAndUpdate(
       req.params.id,
       {
         ...(name        && { name: String(name).trim() }),
+        ...(resolvedSlug !== undefined && { slug: resolvedSlug }),
+        ...(seoTitle !== undefined && { seoTitle: String(seoTitle || '').trim() }),
+        ...(seoDescription !== undefined && { seoDescription: String(seoDescription || '').trim() }),
+        ...(imageAlt !== undefined && { imageAlt: String(imageAlt || '').trim() }),
+        ...(seoContent !== undefined && { seoContent: String(seoContent || '').trim() }),
         ...(catResolution.category      !== undefined && { category: catResolution.category }),
         ...(catResolution.categories    !== undefined && { categories: catResolution.categories }),
         ...(catResolution.categoryNames !== undefined && { categoryNames: catResolution.categoryNames }),
@@ -363,6 +430,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     if (!updated) return res.status(404).json({ success: false, message: 'Product not found' });
     invalidateCache('products');
     invalidateCache('categories');
+    invalidateCache('seo');
     res.json({ success: true, product: updated });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -379,6 +447,7 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
     if (!deleted) return res.status(404).json({ success: false, message: 'Product not found' });
     invalidateCache('products');
     invalidateCache('categories');
+    invalidateCache('seo');
     res.json({ success: true, message: 'Product deleted' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

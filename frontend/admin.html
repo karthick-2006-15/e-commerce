@@ -496,6 +496,16 @@
       <div class="form-group"><label>Description</label><textarea id="p-desc" rows="3" placeholder="Describe the product..."></textarea></div>
       <div class="form-group"><label>Ingredients</label><textarea id="p-ingredients" rows="2" placeholder="e.g. Flour, Sugar, Butter..."></textarea></div>
       <div class="form-group"><label>Tags (comma separated)</label><input type="text" id="p-tags" placeholder="cake, chocolate, birthday"/></div>
+      <details style="margin-top:0.75rem;padding:0.75rem;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius)">
+        <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:var(--text)">SEO Settings (Optional — Auto-generated if blank)</summary>
+        <div style="margin-top:0.75rem">
+          <div class="form-group"><label>Custom URL Slug</label><input type="text" id="p-slug" placeholder="e.g. kanyakumari-nendran-chips"/></div>
+          <div class="form-group"><label>SEO Title</label><input type="text" id="p-seo-title" placeholder="e.g. Banana Chips Online | Swamy Bakery"/></div>
+          <div class="form-group"><label>Meta Description</label><textarea id="p-seo-desc" rows="2" placeholder="Concise 120–155 char summary for Google search..."></textarea></div>
+          <div class="form-group"><label>Image Alt Text</label><input type="text" id="p-image-alt" placeholder="e.g. Fresh Kanyakumari Banana Chips from Swamy Bakery"/></div>
+          <div class="form-group"><label>Extended SEO Description</label><textarea id="p-seo-content" rows="2" placeholder="Optional storage, taste, or packaging details..."></textarea></div>
+        </div>
+      </details>
     </div>
     <div class="modal-footer">
       <button class="topbar-btn btn-ghost" onclick="closeModal('productModal')">Cancel</button>
@@ -554,6 +564,15 @@
         <label>Emoji (fallback if no image)</label>
         <input type="text" id="cat-emoji" placeholder="🍮" maxlength="4"/>
       </div>
+      <details style="margin-top:0.5rem;padding:0.7rem;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius)">
+        <summary style="cursor:pointer;font-weight:700;font-size:0.82rem;color:var(--text)">SEO Settings (Optional)</summary>
+        <div style="margin-top:0.65rem">
+          <div class="form-group"><label>Custom Slug</label><input type="text" id="cat-slug" placeholder="e.g. kumari-special"/></div>
+          <div class="form-group"><label>SEO Title</label><input type="text" id="cat-seo-title" placeholder="e.g. Kanyakumari Special Snacks Online | Swamy Bakery"/></div>
+          <div class="form-group"><label>Meta Description</label><textarea id="cat-seo-desc" rows="2" placeholder="Category description for Google search..."></textarea></div>
+          <div class="form-group"><label>Category Introduction</label><textarea id="cat-intro" rows="2" placeholder="Helpful intro shown on the category landing page..."></textarea></div>
+        </div>
+      </details>
     </div>
     <div class="modal-footer">
       <button class="topbar-btn btn-ghost" onclick="closeModal('catModal')">Cancel</button>

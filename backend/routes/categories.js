@@ -19,6 +19,7 @@ function enrichCategory(cat, productCount = 0) {
     displayHeading: cat.displayHeading || '',
     seoTitle: cat.seoTitle || '',
     seoDescription: cat.seoDescription || '',
+    introText: cat.introText || '',
     productCount,
   };
 }
@@ -157,11 +158,13 @@ router.post('/', auth, isAdmin, async (req, res) => {
       displayHeading: req.body.displayHeading ? String(req.body.displayHeading).trim() : '',
       seoTitle: req.body.seoTitle ? String(req.body.seoTitle).trim() : '',
       seoDescription: req.body.seoDescription ? String(req.body.seoDescription).trim() : '',
+      introText: req.body.introText ? String(req.body.introText).trim() : '',
       emoji: req.body.emoji || '📦',
       image: storedImage,
     });
     invalidateCache('categories');
     invalidateCache('products');
+    invalidateCache('seo');
     res.status(201).json({ category });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -183,10 +186,17 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
         updates.slug = Category.slugify(trimmed);
       }
     }
-    if (req.body.slug !== undefined) updates.slug = Category.slugify(req.body.slug);
+    if (req.body.slug !== undefined) {
+      const cleanSlug = Category.slugify(req.body.slug);
+      if (!cleanSlug) return res.status(400).json({ error: 'Valid category slug is required' });
+      const slugClash = await Category.findOne({ slug: cleanSlug, _id: { $ne: req.params.id } }).lean();
+      if (slugClash) return res.status(409).json({ error: `Category slug "${cleanSlug}" is already in use` });
+      updates.slug = cleanSlug;
+    }
     if (req.body.displayHeading !== undefined) updates.displayHeading = String(req.body.displayHeading || '').trim();
     if (req.body.seoTitle !== undefined) updates.seoTitle = String(req.body.seoTitle || '').trim();
     if (req.body.seoDescription !== undefined) updates.seoDescription = String(req.body.seoDescription || '').trim();
+    if (req.body.introText !== undefined) updates.introText = String(req.body.introText || '').trim();
     if (req.body.emoji !== undefined) updates.emoji = req.body.emoji;
     if (req.body.image !== undefined) {
       if (req.body.image && !isSafeImage(req.body.image)) {
@@ -218,6 +228,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
 
     invalidateCache('categories');
     invalidateCache('products');
+    invalidateCache('seo');
     res.json({ category });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -245,6 +256,7 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
 
     invalidateCache('categories');
     invalidateCache('products');
+    invalidateCache('seo');
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

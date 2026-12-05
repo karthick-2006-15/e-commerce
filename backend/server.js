@@ -16,6 +16,9 @@ const app  = express();
 const PORT = process.env.PORT || 5000;
 app.set('trust proxy', 1);
 
+const { canonicalHostRedirect, registerSeoRoutes, renderNotFoundPage } = require('./services/seo');
+app.use(canonicalHostRedirect);
+
 // ─── Middleware ───────────────────────────────────────────────
 app.use(compression({
   threshold: 512,
@@ -237,216 +240,8 @@ app.get('/api/config', (req, res) => {
   }
 });
 
-// ─── SEO Dynamic Sitemap & Category SSR Metadata ──────────────
-const Category = require('./models/Category');
-const Product = require('./models/Product');
-const { getCache, setCache } = require('./utils/cache');
-
-const SITE_ORIGIN = 'https://swamybakery.in';
-const KUMARI_SPECIAL_DEFAULTS = {
-  name: 'Kumari Special',
-  slug: 'kumari-special',
-  displayHeading: 'Kanyakumari Special',
-  seoTitle: 'Kumari Special Snacks | Swamy Bakery',
-  seoDescription: 'Discover authentic Kanyakumari special snacks, banana chips and traditional favourites from Swamy Bakery.',
-  image: '/assets/hero-kanyakumari.webp',
-};
-
-function escapeHtmlAttr(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function escapeXml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function toAbsoluteUrl(imgPath) {
-  if (!imgPath) return `${SITE_ORIGIN}/logo.png`;
-  if (/^https?:\/\//i.test(imgPath)) return imgPath;
-  return `${SITE_ORIGIN}${imgPath.startsWith('/') ? '' : '/'}${imgPath}`;
-}
-
-app.get('/sitemap.xml', async (req, res) => {
-  try {
-    const cachedXml = getCache('categories:sitemap_xml');
-    if (cachedXml) {
-      res.set('Content-Type', 'application/xml; charset=utf-8');
-      res.set('Cache-Control', 'public, max-age=300');
-      return res.send(cachedXml);
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    const urls = [
-      { loc: `${SITE_ORIGIN}/`,                changefreq: 'daily',   priority: '1.0' },
-      { loc: `${SITE_ORIGIN}/shop`,            changefreq: 'daily',   priority: '0.9' },
-      { loc: `${SITE_ORIGIN}/category/kumari-special`, changefreq: 'daily', priority: '0.9' },
-      { loc: `${SITE_ORIGIN}/about`,           changefreq: 'monthly', priority: '0.6' },
-      { loc: `${SITE_ORIGIN}/contact`,         changefreq: 'monthly', priority: '0.6' },
-      { loc: `${SITE_ORIGIN}/shipping-policy`, changefreq: 'yearly',  priority: '0.3' },
-      { loc: `${SITE_ORIGIN}/privacy-policy`,  changefreq: 'yearly',  priority: '0.3' },
-      { loc: `${SITE_ORIGIN}/terms`,           changefreq: 'yearly',  priority: '0.3' },
-      { loc: `${SITE_ORIGIN}/return-policy`,   changefreq: 'yearly',  priority: '0.3' },
-    ];
-    const seen = new Set(urls.map(u => u.loc));
-
-    if (mongoose.connection.readyState === 1) {
-      const cats = await Category.find({}).select('name slug updatedAt').lean();
-      for (const c of cats) {
-        const slug = c.slug || Category.slugify(c.name);
-        if (!slug) continue;
-        const loc = `${SITE_ORIGIN}/category/${slug}`;
-        if (!seen.has(loc)) {
-          seen.add(loc);
-          urls.push({
-            loc,
-            lastmod: c.updatedAt ? new Date(c.updatedAt).toISOString().slice(0, 10) : today,
-            changefreq: 'daily',
-            priority: '0.8',
-          });
-        }
-      }
-    }
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u =>
-      `  <url>\n    <loc>${escapeXml(u.loc)}</loc>\n    <lastmod>${escapeXml(u.lastmod || today)}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
-    ).join('\n')}\n</urlset>\n`;
-
-    setCache('categories:sitemap_xml', xml, 60000);
-    res.set('Content-Type', 'application/xml; charset=utf-8');
-    res.set('Cache-Control', 'public, max-age=300');
-    res.send(xml);
-  } catch (err) {
-    res.sendFile(path.join(__dirname, '../frontend/sitemap.xml'));
-  }
-});
-
-app.get('/category/:slug', async (req, res) => {
-  try {
-    const rawSlug = Category.slugify(req.params.slug || '');
-    if (!rawSlug) {
-      return res.sendFile(path.join(__dirname, '../frontend/index.html'));
-    }
-
-    let category = null;
-    let products = [];
-
-    if (mongoose.connection.readyState === 1) {
-      const escapedSlug = rawSlug.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
-      category = await Category.findOne({
-        $or: [
-          { slug: rawSlug },
-          { name: new RegExp(`^${escapedSlug.replace(/-/g, '[\\s-]+')}$`, 'i') },
-        ],
-      }).lean();
-      if (!category) {
-        const allCats = await Category.find({}).lean();
-        category = allCats.find(c => Category.slugify(c.name) === rawSlug) || null;
-      }
-      if (category) {
-        const nameRegex = new RegExp(`^${String(category.name).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i');
-        products = await Product.find({
-          active: { $ne: false },
-          $or: [
-            { categories: category._id },
-            { categoryNames: nameRegex },
-            { category: nameRegex },
-          ],
-        }).sort({ createdAt: -1 }).limit(50).lean();
-      }
-    }
-
-    if (!category && rawSlug === 'kumari-special') {
-      category = KUMARI_SPECIAL_DEFAULTS;
-    }
-
-    const indexPath = path.join(__dirname, '../frontend/index.html');
-    let html = fs.readFileSync(indexPath, 'utf8');
-
-    const slug = category ? (category.slug || Category.slugify(category.name)) : rawSlug;
-    const isKumari = slug === 'kumari-special';
-    const internalName = category?.name || (isKumari ? 'Kumari Special' : rawSlug.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()));
-    const heading = category?.displayHeading || (isKumari ? 'Kanyakumari Special' : internalName);
-    const title = category?.seoTitle || (isKumari ? KUMARI_SPECIAL_DEFAULTS.seoTitle : `${internalName} Snacks | Swamy Bakery`);
-    const desc = category?.seoDescription || (isKumari
-      ? KUMARI_SPECIAL_DEFAULTS.seoDescription
-      : `Order authentic fresh ${internalName} online from Swamy Bakery in Neyyoor & Monday Market, Kanyakumari.`);
-    const canonical = `${SITE_ORIGIN}/category/${slug}`;
-    const ogImage = toAbsoluteUrl(category?.image || (isKumari ? '/assets/hero-kanyakumari.webp' : '/logo.png'));
-
-    const breadcrumbSchema = {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_ORIGIN}/` },
-        { '@type': 'ListItem', position: 2, name: 'Shop', item: `${SITE_ORIGIN}/shop` },
-        { '@type': 'ListItem', position: 3, name: heading, item: canonical },
-      ],
-    };
-
-    const collectionSchema = {
-      '@context': 'https://schema.org',
-      '@type': 'CollectionPage',
-      '@id': `${canonical}#collection`,
-      url: canonical,
-      name: heading,
-      alternateName: internalName,
-      description: desc,
-      isPartOf: { '@id': `${SITE_ORIGIN}/#website` },
-      mainEntity: {
-        '@type': 'ItemList',
-        name: `${heading} (${internalName})`,
-        numberOfItems: products.length,
-        itemListElement: products.map((p, idx) => ({
-          '@type': 'ListItem',
-          position: idx + 1,
-          item: {
-            '@type': 'Product',
-            name: p.name,
-            description: p.description || desc,
-            image: toAbsoluteUrl(p.image),
-            brand: { '@type': 'Brand', name: 'Swamy Bakery' },
-            category: internalName,
-            offers: {
-              '@type': 'Offer',
-              priceCurrency: 'INR',
-              price: Math.round(((p.pricePerKg || p.price || 0) / 1000) * 250),
-              availability: Number(p.stock ?? 10) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-              url: `${SITE_ORIGIN}/#product-${p._id}`,
-            },
-          },
-        })),
-      },
-    };
-
-    const jsonLdBlock = `<script type="application/ld+json" id="dynamicCategorySchema">${JSON.stringify([breadcrumbSchema, collectionSchema]).replace(/</g, '\\u003c')}</script>`;
-
-    html = html
-      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`)
-      .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, `<meta name="description" content="${escapeHtmlAttr(desc)}"/>`)
-      .replace(/<link\s+rel="canonical"\s+id="seoCanonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" id="seoCanonical" href="${escapeHtmlAttr(canonical)}" />`)
-      .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`)
-      .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`)
-      .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`)
-      .replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${escapeHtmlAttr(canonical)}" />`)
-      .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${escapeHtmlAttr(title)}" />`)
-      .replace(/<\/head>/i, `  ${jsonLdBlock}\n</head>`);
-
-    res.set('Content-Type', 'text/html; charset=utf-8');
-    res.set('Cache-Control', 'public, max-age=30');
-    res.send(html);
-  } catch (err) {
-    res.sendFile(path.join(__dirname, '../frontend/index.html'));
-  }
-});
+// ─── SEO Dynamic Sitemap, Merchant Feed, Product/Category/Guide SSR ──
+registerSeoRoutes(app);
 
 // ─── Serve Frontend ───────────────────────────────────────────
 // Serve /sw.js with strict no-cache so browsers immediately receive SW updates
@@ -479,11 +274,12 @@ app.get('/admin/sw.js', (req, res) => {
 
 app.get(['/admin', '/admin/'], (req, res) => {
   res.set('Cache-Control', 'no-store');
+  res.set('X-Robots-Tag', 'noindex, nofollow');
   res.sendFile(path.join(__dirname, '../frontend/admin.html'));
 });
 
 app.use((req, res) => {
-  res.sendFile(path.join(__dirname, '../frontend/index.html'));
+  res.status(404).set('Content-Type', 'text/html; charset=utf-8').send(renderNotFoundPage());
 });
 
 // ─── Global Error Handler ─────────────────────────────────────
