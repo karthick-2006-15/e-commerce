@@ -7,6 +7,7 @@ const { auth, optionalAuth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const { finalizePaidSession } = require('../services/orderFinalizer');
 const { sendOrderStatusPush } = require('../services/push');
+const { sendAdminAlert } = require('../services/adminPush');
 const { verifyPaymentSignature, getRazorpayClient } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
 
@@ -206,6 +207,16 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
     await order.save();
     if (order.status !== oldStatus) {
       sendOrderStatusPush(order).catch(() => {});
+      if (order.status === 'cancelled') {
+        sendAdminAlert({
+          type: 'orderCancelled',
+          title: `Order Cancelled #${order.orderId}`,
+          body: `Order #${order.orderId} (₹${order.total}) was cancelled.`,
+          url: '/admin/#orders',
+          orderIdForDedupe: order.orderId,
+          dedupeKey: 'cancelled',
+        }).catch(() => {});
+      }
     }
     res.json({ success: true, order });
   } catch (err) {

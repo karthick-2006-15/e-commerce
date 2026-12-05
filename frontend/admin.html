@@ -3,7 +3,15 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Swamy Bakery — Admin Panel</title>
+<title>Swamy Bakery Admin — Mobile Operations Console</title>
+<meta name="theme-color" content="#1F2A44"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="SB Admin"/>
+<link rel="manifest" href="/admin/manifest.webmanifest"/>
+<link rel="icon" type="image/png" href="/assets/admin-icon-192.png"/>
+<link rel="apple-touch-icon" href="/assets/admin-icon-192.png"/>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="/admin.css">
   <script src="https://unpkg.com/@phosphor-icons/web"></script>
@@ -52,10 +60,16 @@
       <div class="page-title" id="pageTitle">Dashboard</div>
     </div>
     <div class="topbar-right">
+      <button class="topbar-btn btn-primary" id="adminInstallBtn" style="display:none" onclick="triggerAdminInstall()"><i class="ph ph-download-simple"></i> Install</button>
+      <button class="topbar-btn btn-ghost" onclick="refreshCurrentPanel()" title="Refresh"><i class="ph ph-arrows-clockwise"></i></button>
       <span style="font-size:0.78rem;color:var(--text2)" id="timeDisplay"></span>
       <button class="topbar-btn btn-ghost" onclick="logout()">Logout</button>
     </div>
   </header>
+  <div class="sw-update-bar" id="adminSwUpdateBar">
+    <span>A new version of Swamy Bakery Admin is ready.</span>
+    <button class="topbar-btn btn-primary" onclick="applyAdminSwUpdate()">Update Now</button>
+  </div>
 
   <div class="content">
 
@@ -78,60 +92,117 @@
     <div class="panel active" id="panel-dashboard" style="display:none">
       <div class="stats-grid">
         <div class="stat-card" style="--accent-color:var(--orange)">
-          <div class="icon">💰</div>
-          <div class="label">Total Revenue</div>
-          <div class="value" id="stat-revenue">₹0</div>
-          <div class="change" style="color:var(--green)">↑ Loading...</div>
+          <div class="icon"><i class="ph ph-currency-inr"></i></div>
+          <div class="label">Today's Revenue</div>
+          <div class="value" id="stat-today-revenue">₹0</div>
+          <div class="change" id="stat-revenue-sub" style="color:var(--green)">Total: ₹0</div>
         </div>
-        <div class="stat-card" style="--accent-color:#4CAF50">
-          <div class="icon"><i class="ph ph-package"></i></div>
-          <div class="label">Total Orders</div>
-          <div class="value" id="stat-orders">0</div>
-          <div class="change" style="color:var(--green)">↑ Loading...</div>
+        <div class="stat-card" style="--accent-color:#1E7E34">
+          <div class="icon"><i class="ph ph-check-circle"></i></div>
+          <div class="label">Today's Paid Orders</div>
+          <div class="value" id="stat-today-orders">0</div>
+          <div class="change" id="stat-orders-sub" style="color:var(--text2)">Total paid: 0</div>
         </div>
-        <div class="stat-card" style="--accent-color:#3498db">
-          <div class="icon">👥</div>
-          <div class="label">Customers</div>
-          <div class="value" id="stat-customers">0</div>
-          <div class="change" style="color:var(--green)">↑ Loading...</div>
+        <div class="stat-card" style="--accent-color:#C9962B">
+          <div class="icon"><i class="ph ph-chart-line-up"></i></div>
+          <div class="label">Weekly Sales (7d)</div>
+          <div class="value" id="stat-weekly-rev">₹0</div>
+          <div class="change" id="stat-weekly-ord" style="color:var(--text2)">0 orders</div>
         </div>
-        <div class="stat-card" style="--accent-color:#9b59b6">
-          <div class="icon">🧁</div>
-          <div class="label">Products</div>
-          <div class="value" id="stat-products">0</div>
-          <div class="change" style="color:var(--text2)">In catalog</div>
+        <div class="stat-card" style="--accent-color:#1F2A44">
+          <div class="icon"><i class="ph ph-calendar"></i></div>
+          <div class="label">Monthly Sales (30d)</div>
+          <div class="value" id="stat-monthly-rev">₹0</div>
+          <div class="change" id="stat-monthly-ord" style="color:var(--text2)">0 orders</div>
         </div>
+      </div>
+
+      <div class="status-kpi-grid">
+        <div class="status-kpi"><div class="k-lbl">Pending Sessions</div><div class="k-val" id="kpi-pending">0</div></div>
+        <div class="status-kpi"><div class="k-lbl">Processing</div><div class="k-val" id="kpi-processing" style="color:var(--orange)">0</div></div>
+        <div class="status-kpi"><div class="k-lbl">Shipped</div><div class="k-val" id="kpi-shipped" style="color:#1F2A44">0</div></div>
+        <div class="status-kpi"><div class="k-lbl">Delivered</div><div class="k-val" id="kpi-delivered" style="color:var(--green)">0</div></div>
+        <div class="status-kpi"><div class="k-lbl">Cancelled</div><div class="k-val" id="kpi-cancelled" style="color:var(--red)">0</div></div>
+        <div class="status-kpi"><div class="k-lbl">Low Stock (≤5)</div><div class="k-val" id="kpi-lowstock" style="color:var(--red)">0</div></div>
       </div>
 
       <div class="charts-row">
         <div class="chart-card">
-          <h3>Weekly Orders</h3>
+          <h3>Last 7 Days Orders</h3>
           <div class="mini-bars" id="weeklyChart"></div>
-          <div style="display:flex;justify-content:space-between;margin-top:6px">
-            <span style="font-size:0.65rem;color:var(--text3)">Mon</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Tue</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Wed</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Thu</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Fri</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Sat</span>
-            <span style="font-size:0.65rem;color:var(--text3)">Sun</span>
-          </div>
+          <div id="weeklyChartLabels" style="display:flex;justify-content:space-between;margin-top:6px"></div>
         </div>
         <div class="chart-card">
-          <h3>Top Categories</h3>
-          <div id="topCategories"></div>
+          <h3>Low-Stock Products</h3>
+          <div id="lowStockList" style="font-size:0.84rem;color:var(--text2)">Loading...</div>
         </div>
       </div>
 
       <div class="table-card">
         <div class="table-header">
-          <h3>Recent Orders</h3>
-          <button class="topbar-btn btn-ghost" onclick="showPanel('orders',document.querySelector('[onclick*=orders]'))">View All</button>
+          <h3>Recent Paid Orders</h3>
+          <button class="topbar-btn btn-ghost" onclick="showPanel('orders')">View All</button>
         </div>
         <table>
           <thead><tr><th>Order ID</th><th>Customer</th><th>Amount</th><th>Status</th><th>Date</th></tr></thead>
           <tbody id="recentOrdersTable"></tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- ====== MOBILE MORE HUB ====== -->
+    <div class="panel" id="panel-more" style="display:none">
+      <div class="more-grid">
+        <button type="button" class="more-card" onclick="showPanel('products')">
+          <div class="more-card-icon"><i class="ph ph-warehouse"></i></div>
+          <div class="more-card-title">Inventory &amp; Stock</div>
+          <div class="more-card-sub">Manage products &amp; low-stock alerts</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('coupons')">
+          <div class="more-card-icon"><i class="ph ph-tag"></i></div>
+          <div class="more-card-title">Coupons</div>
+          <div class="more-card-sub">Discount codes &amp; usage limits</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('reconciliation')">
+          <div class="more-card-icon"><i class="ph ph-arrows-clockwise"></i></div>
+          <div class="more-card-title">Payments &amp; Reconcile</div>
+          <div class="more-card-sub">Razorpay monitor &amp; audit logs</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('orders')">
+          <div class="more-card-icon"><i class="ph ph-truck"></i></div>
+          <div class="more-card-title">Shiprocket</div>
+          <div class="more-card-sub">AWB tracking &amp; shipment retries</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('dashboard')">
+          <div class="more-card-icon"><i class="ph ph-chart-bar"></i></div>
+          <div class="more-card-title">Sales Analytics</div>
+          <div class="more-card-sub">Daily, weekly &amp; monthly sales</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('categories')">
+          <div class="more-card-icon"><i class="ph ph-squares-four"></i></div>
+          <div class="more-card-title">Categories</div>
+          <div class="more-card-sub">Organize storefront sections</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('campaigns')">
+          <div class="more-card-icon"><i class="ph ph-megaphone"></i></div>
+          <div class="more-card-title">Customer Push</div>
+          <div class="more-card-sub">Send opt-in promo campaigns</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('security')">
+          <div class="more-card-icon"><i class="ph ph-shield-check"></i></div>
+          <div class="more-card-title">Security Monitor</div>
+          <div class="more-card-sub">Alerts &amp; security event log</div>
+        </button>
+        <button type="button" class="more-card" onclick="showPanel('settings')">
+          <div class="more-card-icon"><i class="ph ph-gear"></i></div>
+          <div class="more-card-title">Settings &amp; Alerts</div>
+          <div class="more-card-sub">Store info, Admin Push &amp; Install App</div>
+        </button>
+        <button type="button" class="more-card" onclick="logout()">
+          <div class="more-card-icon" style="background:var(--red);color:#fff"><i class="ph ph-sign-out"></i></div>
+          <div class="more-card-title">Logout</div>
+          <div class="more-card-sub">Sign out of this admin device</div>
+        </button>
       </div>
     </div>
 
@@ -326,8 +397,36 @@
             <button class="topbar-btn btn-primary" onclick="saveSettings()">Save Settings</button>
           </div>
         </div>
+        <div class="table-card" style="margin-bottom:1rem">
+          <div class="table-header"><h3>Admin Push Notifications</h3></div>
+          <div style="padding:1.25rem">
+            <div id="adminPushStatus" style="font-size:0.84rem;color:var(--text2);margin-bottom:0.9rem">Checking notification status...</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:1rem">
+              <button class="topbar-btn btn-primary" id="enableAdminPushBtn" onclick="enableAdminPush()">Enable Admin Alerts</button>
+              <button class="topbar-btn btn-ghost" id="disableAdminPushBtn" style="display:none" onclick="disableAdminPush()">Disable on This Device</button>
+              <button class="topbar-btn btn-success" id="testAdminPushBtn" onclick="sendTestAdminPush()">Send Test Notification</button>
+            </div>
+            <div class="push-pref-row"><div><div class="push-pref-label">New Paid Orders</div><div class="push-pref-sub">Instant alert when Razorpay verifies a customer order</div></div><input type="checkbox" id="ap-newOrder" checked onchange="saveAdminPushPrefs()"/></div>
+            <div class="push-pref-row"><div><div class="push-pref-label">Order Cancellations</div><div class="push-pref-sub">Alert when an order is cancelled</div></div><input type="checkbox" id="ap-orderCancelled" checked onchange="saveAdminPushPrefs()"/></div>
+            <div class="push-pref-row"><div><div class="push-pref-label">Payment Reconciliation Alerts</div><div class="push-pref-sub">Recovered orders &amp; manual investigation flags</div></div><input type="checkbox" id="ap-reconciliationAlert" checked onchange="saveAdminPushPrefs()"/></div>
+            <div class="push-pref-row"><div><div class="push-pref-label">Low-Stock Alerts (≤5 units)</div><div class="push-pref-sub">Notify when product inventory runs low</div></div><input type="checkbox" id="ap-lowStock" checked onchange="saveAdminPushPrefs()"/></div>
+            <div class="push-pref-row"><div><div class="push-pref-label">Shiprocket Sync Failures</div><div class="push-pref-sub">Alert if automated shipment creation fails</div></div><input type="checkbox" id="ap-shiprocketFailure" checked onchange="saveAdminPushPrefs()"/></div>
+            <div class="push-pref-row"><div><div class="push-pref-label">Shiprocket Delivery Updates</div><div class="push-pref-sub">Courier status webhook updates</div></div><input type="checkbox" id="ap-shiprocketUpdate" checked onchange="saveAdminPushPrefs()"/></div>
+          </div>
+        </div>
+        <div class="table-card" style="margin-bottom:1rem">
+          <div class="table-header"><h3>Install Admin Mobile App (PWA)</h3></div>
+          <div style="padding:1.25rem;font-size:0.84rem;color:var(--text2);line-height:1.6">
+            <p style="margin-bottom:0.75rem">Install <strong>Swamy Bakery Admin</strong> on your phone for full-screen access and instant order push notifications.</p>
+            <button class="topbar-btn btn-primary" onclick="triggerAdminInstall()" style="margin-bottom:0.85rem"><i class="ph ph-device-mobile"></i> Install Admin App</button>
+            <div id="adminInstallGuide" style="background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius);padding:0.85rem">
+              <strong>Android (Chrome):</strong> Tap <em>Install Admin App</em> above or Chrome menu (⋮) → <em>Install app</em>.<br/>
+              <strong>iPhone / iPad (Safari 16.4+):</strong> Tap <em>Share</em> (□↑) → <em>Add to Home Screen</em> → Open from Home Screen to enable Push Alerts.
+            </div>
+          </div>
+        </div>
         <div class="table-card">
-          <div class="table-header"><h3>API Configuration</h3></div>
+          <div class="table-header"><h3>API &amp; Payment Configuration (Read-Only)</h3></div>
           <div style="padding:1.5rem">
             <div class="form-group"><label>Active Backend API URL</label><input type="text" id="set-api" readonly/></div>
             <div class="form-group"><label>Razorpay Mode &amp; Public Key ID</label><input type="text" id="set-rzp" readonly placeholder="Loaded from /api/config"/></div>
@@ -497,6 +596,15 @@
     </div>
   </div>
 </div>
+
+<!-- MOBILE 5-TAB BOTTOM NAVIGATION -->
+<nav class="admin-bottom-nav" id="adminBottomNav" aria-label="Admin Mobile Navigation">
+  <button type="button" class="abn-item active" id="abn-dashboard" onclick="showPanel('dashboard')"><i class="ph ph-squares-four"></i><span>Dashboard</span></button>
+  <button type="button" class="abn-item" id="abn-orders" onclick="showPanel('orders')"><i class="ph ph-package"></i><span>Orders</span></button>
+  <button type="button" class="abn-item" id="abn-products" onclick="showPanel('products')"><i class="ph ph-cookie"></i><span>Products</span></button>
+  <button type="button" class="abn-item" id="abn-customers" onclick="showPanel('customers')"><i class="ph ph-users"></i><span>Customers</span></button>
+  <button type="button" class="abn-item" id="abn-more" onclick="showPanel('more')"><i class="ph ph-dots-three-circle"></i><span>More</span></button>
+</nav>
 
 <div class="toast" id="toast"></div>
 

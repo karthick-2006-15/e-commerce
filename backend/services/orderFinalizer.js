@@ -5,6 +5,7 @@ const Coupon = require('../models/Coupon');
 const Counter = require('../models/Counter');
 const { syncOrderToShiprocket } = require('./shiprocket');
 const { sendOrderStatusPush } = require('./push');
+const { sendAdminAlert } = require('./adminPush');
 const { logSecurityEvent } = require('./securityLogger');
 
 /**
@@ -331,12 +332,22 @@ async function finalizePaidSession({
     }
   );
 
-  // 6. Deduct stock & increment coupon uses ONCE
+  // 6. Deduct stock & increment coupon uses ONCE + check low stock
   for (const item of order.items || []) {
-    await Product.findOneAndUpdate(
+    const updatedProd = await Product.findOneAndUpdate(
       { _id: item.id, stock: { $gte: item.qty || 1 } },
-      { $inc: { stock: -(item.qty || 1) } }
-    ).catch(() => {});
+      { $inc: { stock: -(item.qty || 1) } },
+      { returnDocument: 'after' }
+    ).catch(() => null);
+    if (updatedProd && typeof updatedProd.stock === 'number' && updatedProd.stock <= 5) {
+      sendAdminAlert({
+        type: 'lowStock',
+        title: 'Low Stock Alert',
+        body: `${updatedProd.name} has only ${updatedProd.stock} unit(s) left in stock.`,
+        url: '/admin/#products',
+        tag: `admin-low-stock-${updatedProd._id}`,
+      }).catch(() => {});
+    }
   }
   if (order.couponCode) {
     await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } }).catch(() => {});
@@ -347,15 +358,34 @@ async function finalizePaidSession({
   try {
     const sr = await syncOrderToShiprocket(order.orderId);
     if (sr.order) finalOrder = sr.order;
-    if (!sr.synced && sr.error && req) {
-      logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
+    if (!sr.synced && sr.error) {
+      if (req) logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
+      sendAdminAlert({
+        type: 'shiprocketFailure',
+        title: 'Shiprocket Sync Failed',
+        body: `Order #${order.orderId} (₹${order.total}) paid, but Shiprocket sync failed: ${sr.error}`,
+        url: '/admin/#orders',
+        orderIdForDedupe: order.orderId,
+        dedupeKey: 'sr_fail',
+      }).catch(() => {});
     }
   } catch (srErr) {
     console.error('Shiprocket post-payment sync failed (paid order preserved):', srErr.message);
   }
 
-  // 8. Trigger deduplicated confirmation push notification ONLY after confirmed order persistence
+  // 8. Trigger deduplicated customer & admin confirmation push notifications ONLY after confirmed order persistence
   sendOrderStatusPush(finalOrder).catch(() => {});
+  const custName = `${finalOrder.address?.firstName || finalOrder.guestInfo?.name || 'Customer'} ${finalOrder.address?.lastName || ''}`.trim();
+  const itemSummary = (finalOrder.items || []).map(i => `${i.name} (${i.weight || '250g'} ×${i.qty})`).join(', ');
+  sendAdminAlert({
+    type: isRecovered ? 'reconciliationAlert' : 'newOrder',
+    title: isRecovered ? `Recovered Paid Order #${finalOrder.orderId}` : `New Paid Order #${finalOrder.orderId}`,
+    body: `${custName} · ₹${finalOrder.total} · ${itemSummary}`.slice(0, 180),
+    url: '/admin/#orders',
+    tag: `admin-order-${finalOrder.orderId}`,
+    orderIdForDedupe: finalOrder.orderId,
+    dedupeKey: 'new_order',
+  }).catch(() => {});
 
   return { order: finalOrder, alreadyConfirmed: false };
 }

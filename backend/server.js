@@ -120,6 +120,7 @@ app.use('/api/push',       require('./routes/push'));
 app.use('/api/security',   require('./routes/security'));
 app.use('/api/location',   require('./routes/location'));
 app.use('/api/settings',   require('./routes/settings'));
+app.use('/api/admin',      require('./routes/adminMobile'));
 
 // ─── DB Connection ────────────────────────────────────────────
 // Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1
@@ -221,7 +222,22 @@ app.use('/api', (req, res) => {
   res.status(404).json({ success: false, message: 'Route not found' });
 });
 
-app.get('/admin', (req, res) => {
+// ─── Dedicated Admin PWA Routes (Isolated Scope: /admin/) ─────
+app.get('/admin/manifest.webmanifest', (req, res) => {
+  res.set('Content-Type', 'application/manifest+json');
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, '../frontend/admin-manifest.webmanifest'));
+});
+
+app.get('/admin/sw.js', (req, res) => {
+  res.set('Content-Type', 'application/javascript; charset=utf-8');
+  res.set('Cache-Control', 'no-cache');
+  res.set('Service-Worker-Allowed', '/admin/');
+  res.sendFile(path.join(__dirname, '../frontend/admin-sw.js'));
+});
+
+app.get(['/admin', '/admin/'], (req, res) => {
+  res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, '../frontend/admin.html'));
 });
 

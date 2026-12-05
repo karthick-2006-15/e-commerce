@@ -5,6 +5,7 @@ const PaymentSession = require('../models/PaymentSession');
 const PaymentAuditLog = require('../models/PaymentAuditLog');
 const { getRazorpayClient } = require('./razorpay');
 const { finalizePaidSession } = require('./orderFinalizer');
+const { sendAdminAlert } = require('./adminPush');
 
 const MAX_RETRIES = Number(process.env.RECONCILIATION_MAX_RETRIES || 6);
 const LOCK_TTL_MS = Number(process.env.RECONCILIATION_LOCK_TTL_MS || 120000); // 2 minutes
@@ -155,6 +156,14 @@ async function handleOrphanCapturedPayment({
     trigger,
     adminUser,
   });
+
+  sendAdminAlert({
+    type: 'reconciliationAlert',
+    title: 'Payment Needs Manual Investigation',
+    body: `Captured Razorpay payment ${razorpayPaymentId} (₹${totalInr}) has no matching checkout session.`,
+    url: '/admin/#reconciliation',
+    tag: `admin-rec-${razorpayPaymentId}`,
+  }).catch(() => {});
 
   return session;
 }

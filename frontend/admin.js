@@ -113,17 +113,25 @@ async function adminLogin() {
   }
 }
 
+let _currentAdminPanel = 'dashboard';
+
 function showDashboard() {
   document.getElementById('loginScreen').style.display  = 'none';
-  document.getElementById('panel-dashboard').style.display = 'block';
-  document.getElementById('panel-dashboard').classList.add('active');
+  const bnav = document.getElementById('adminBottomNav');
+  if (bnav) bnav.classList.add('logged-in');
   isLoggedIn = true;
-  loadDashboard();
+  const hashPanel = String(window.location.hash || '').replace(/^#/, '');
+  const validPanels = ['dashboard','orders','products','customers','more','reconciliation','categories','coupons','campaigns','security','settings'];
+  const startPanel = validPanels.includes(hashPanel) ? hashPanel : 'dashboard';
+  showPanel(startPanel);
+  loadAdminPushState();
 }
 
 function logout() {
   localStorage.removeItem('admin_token');
   adminToken = null;
+  const bnav = document.getElementById('adminBottomNav');
+  if (bnav) bnav.classList.remove('logged-in');
   location.reload();
 }
 
@@ -131,16 +139,30 @@ function logout() {
 // NAVIGATION
 // ============================================================
 function showPanel(name, el) {
+  _currentAdminPanel = name;
   document.querySelectorAll('.panel').forEach(p => { p.classList.remove('active'); p.style.display = 'none'; });
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const panel = document.getElementById('panel-' + name);
   if (panel) { panel.style.display = 'block'; panel.classList.add('active'); }
   if (el) el.classList.add('active');
+  // Sync mobile bottom nav active tab
+  const primaryTabs = ['dashboard', 'orders', 'products', 'customers'];
+  const activeTab = primaryTabs.includes(name) ? name : 'more';
+  document.querySelectorAll('.abn-item').forEach(b => b.classList.remove('active'));
+  const abnEl = document.getElementById('abn-' + activeTab);
+  if (abnEl) abnEl.classList.add('active');
+  // Close mobile sidebar drawer if open
+  document.getElementById('sidebar')?.classList.remove('open');
+  // Keep URL hash synced for push notification deep links
+  if (window.location.hash !== '#' + name) {
+    history.replaceState(null, '', '#' + name);
+  }
   document.getElementById('pageTitle').textContent = {
     dashboard:'Dashboard', products:'Products', orders:'Orders',
-    customers:'Customers', reconciliation:'Payment Reconciliation Monitor',
-    categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', security:'Security Monitor', settings:'Settings'
+    customers:'Customers', more:'More', reconciliation:'Payment Reconciliation Monitor',
+    categories:'Categories', coupons:'Coupons', campaigns:'Push Campaigns', security:'Security Monitor', settings:'Settings & Alerts'
   }[name] || name;
+  if (name === 'dashboard')      loadDashboard();
   if (name === 'products')       loadProducts();
   if (name === 'orders')         loadOrders();
   if (name === 'customers')      loadCustomers();
@@ -149,99 +171,91 @@ function showPanel(name, el) {
   if (name === 'coupons')        loadCoupons();
   if (name === 'campaigns')      loadCampaignStats();
   if (name === 'security')       loadSecurityEvents();
-  if (name === 'settings')       loadSettings();
+  if (name === 'settings')       { loadSettings(); loadAdminPushState(); }
+}
+
+function refreshCurrentPanel() {
+  if (!isLoggedIn) return;
+  showPanel(_currentAdminPanel);
+  toast('Refreshed live data', 'green');
 }
 
 function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
 
 // ============================================================
-// DASHBOARD
+// DASHBOARD (100% Live MongoDB Data via /api/admin/dashboard-stats)
 // ============================================================
 async function loadDashboard() {
-  ['stat-revenue','stat-orders','stat-customers','stat-products'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = '...';
-  });
-  document.getElementById('recentOrdersTable').innerHTML =
-    '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--text2)">Loading from database...</td></tr>';
+  const recTbody = document.getElementById('recentOrdersTable');
+  if (recTbody) {
+    recTbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--text2)">Loading live metrics...</td></tr>';
+  }
 
   try {
-    const [pResRaw, oResRaw] = await Promise.all([
-      fetch(`${API_BASE}/products`),
-      fetch(`${API_BASE}/orders/all`, { headers: authHeaders() }),
-    ]);
-    if (oResRaw.status === 401 || oResRaw.status === 403) {
+    const res = await fetch(`${API_BASE}/admin/dashboard-stats`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) {
       toast('Session expired or unauthorized. Please log in again.', 'red');
       logout();
       return;
     }
-    const pRes = await pResRaw.json().catch(() => ({ products: [] }));
-    const oRes = await oResRaw.json().catch(() => ({ orders: [] }));
-    allProducts = pRes.products || [];
-    allOrders   = oRes.orders   || [];
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Could not load dashboard metrics');
 
-    const revenue = allOrders.reduce((s, o) => s + (o.total || 0), 0);
-    const uniqueCustomers = new Set(allOrders.map(o => o.address?.email || o.address?.phone || '').filter(Boolean));
-    document.getElementById('stat-products').textContent  = allProducts.length;
-    document.getElementById('stat-orders').textContent    = allOrders.length;
-    document.getElementById('stat-revenue').textContent   = '₹' + revenue.toLocaleString('en-IN');
-    document.getElementById('stat-customers').textContent = uniqueCustomers.size;
+    const st = data.stats;
+    const sc = st.statusCounts || {};
+    document.getElementById('stat-today-revenue').textContent = '₹' + Number(st.todayRevenue || 0).toLocaleString('en-IN');
+    document.getElementById('stat-revenue-sub').textContent   = 'Total: ₹' + Number(st.totalRevenue || 0).toLocaleString('en-IN');
+    document.getElementById('stat-today-orders').textContent  = st.todayPaidOrders ?? 0;
+    document.getElementById('stat-orders-sub').textContent    = `Total paid: ${st.totalPaidOrders ?? 0}`;
+    document.getElementById('stat-weekly-rev').textContent    = '₹' + Number(st.weeklySales?.revenue || 0).toLocaleString('en-IN');
+    document.getElementById('stat-weekly-ord').textContent    = `${st.weeklySales?.orders ?? 0} paid orders`;
+    document.getElementById('stat-monthly-rev').textContent   = '₹' + Number(st.monthlySales?.revenue || 0).toLocaleString('en-IN');
+    document.getElementById('stat-monthly-ord').textContent   = `${st.monthlySales?.orders ?? 0} paid orders`;
 
-    const weekCounts = [0,0,0,0,0,0,0];
-    const now = new Date();
-    allOrders.forEach(o => {
-      const d = new Date(o.createdAt);
-      const diff = Math.floor((now - d) / 86400000);
-      if (diff < 7) weekCounts[d.getDay()]++;
-    });
-    const todayIdx = now.getDay();
-    const orderedCounts = [];
-    for (let i = 1; i <= 7; i++) orderedCounts.push(weekCounts[(todayIdx + i) % 7]);
-    const maxV = Math.max(...orderedCounts, 1);
-    document.getElementById('weeklyChart').innerHTML = orderedCounts.map(v =>
-      `<div class="mini-bar" style="height:${Math.max((v/maxV)*100,4)}%"><div class="tooltip">${v} orders</div></div>`
+    document.getElementById('kpi-pending').textContent    = sc.pending ?? 0;
+    document.getElementById('kpi-processing').textContent = sc.processing ?? 0;
+    document.getElementById('kpi-shipped').textContent    = sc.shipped ?? 0;
+    document.getElementById('kpi-delivered').textContent  = sc.delivered ?? 0;
+    document.getElementById('kpi-cancelled').textContent  = sc.cancelled ?? 0;
+    document.getElementById('kpi-lowstock').textContent   = (st.lowStockProducts || []).length;
+
+    const days = st.weeklySales?.days || [];
+    const maxV = Math.max(...days.map(d => d.orders), 1);
+    document.getElementById('weeklyChart').innerHTML = days.map(d =>
+      `<div class="mini-bar" style="height:${Math.max((d.orders / maxV) * 100, 6)}%"><div class="tooltip">${d.orders} ord · ₹${d.revenue}</div></div>`
+    ).join('');
+    document.getElementById('weeklyChartLabels').innerHTML = days.map(d =>
+      `<span style="font-size:0.65rem;color:var(--text3)">${escHtml(d.label)}</span>`
     ).join('');
 
-    const catOrders = {};
-    allOrders.forEach(o => (o.items || []).forEach(item => {
-      const prod = allProducts.find(p => p._id === item.id || p.name === item.name);
-      const cat  = prod?.category || 'Other';
-      catOrders[cat] = (catOrders[cat] || 0) + (item.qty || 1);
-    }));
-    const totalItems = Object.values(catOrders).reduce((a,b) => a+b, 0) || 1;
-    const sortedCats = Object.entries(catOrders).sort((a,b) => b[1]-a[1]).slice(0,5);
-    document.getElementById('topCategories').innerHTML = sortedCats.length
-      ? sortedCats.map(([name, count]) => {
-          const pct = Math.round((count / totalItems) * 100);
-          return `<div style="margin-bottom:0.8rem">
-            <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:4px">
-              <span style="color:var(--text)">${name}</span><span style="color:var(--text2)">${pct}%</span>
-            </div>
-            <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
-          </div>`;
-        }).join('')
-      : '<p style="color:var(--text2);font-size:0.85rem">No order data yet</p>';
+    const lowList = st.lowStockProducts || [];
+    document.getElementById('lowStockList').innerHTML = lowList.length
+      ? lowList.map(p => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
+            <span style="color:var(--text);font-weight:600">${escHtml(p.name)}</span>
+            <span class="badge ${p.stock <= 0 ? 'badge-red' : 'badge-orange'}">${p.stock} left</span>
+          </div>`).join('')
+      : '<p style="color:var(--green);font-size:0.84rem">All active products are well-stocked (>5 units).</p>';
 
-    const recent = allOrders.slice(0, 6);
-    document.getElementById('recentOrdersTable').innerHTML = recent.length
-      ? recent.map(o => `
-          <tr>
-            <td class="td-name">${o.orderId || o._id}</td>
-            <td>${o.address?.firstName || 'Customer'} ${o.address?.lastName || ''}</td>
-            <td>₹${o.total || 0}</td>
-            <td>${statusBadge(o.status)}</td>
-            <td>${formatDate(o.createdAt)}</td>
-          </tr>`).join('')
-      : '<tr><td colspan="5"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No orders in database yet</p></div></td></tr>';
-
-  } catch(e) {
+    const recent = st.recentOrders || [];
+    allOrders = recent.length ? recent : allOrders;
+    if (recTbody) {
+      recTbody.innerHTML = recent.length
+        ? recent.map(o => `
+            <tr style="cursor:pointer" onclick="viewOrder('${escHtml(o.orderId)}')">
+              <td class="td-name">${escHtml(o.orderId)}</td>
+              <td>${escHtml((o.address?.firstName || 'Customer') + ' ' + (o.address?.lastName || ''))}</td>
+              <td style="font-weight:700;color:var(--orange)">₹${Number(o.total || 0).toLocaleString('en-IN')}</td>
+              <td>${statusBadge(o.status)}</td>
+              <td>${formatDate(o.createdAt)}</td>
+            </tr>`).join('')
+        : '<tr><td colspan="5"><div class="empty"><div class="icon"><i class="ph ph-package"></i></div><p>No confirmed paid orders yet</p></div></td></tr>';
+    }
+  } catch (e) {
     console.error('Dashboard load error:', e);
-    document.getElementById('recentOrdersTable').innerHTML =
-      '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--red)">Could not connect to API.</td></tr>';
-    ['stat-revenue','stat-orders','stat-customers','stat-products'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = '—';
-    });
+    if (recTbody) {
+      recTbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:1rem;color:var(--red)">Could not load live dashboard metrics.</td></tr>';
+    }
   }
 }
 
@@ -1340,4 +1354,229 @@ function statusBadge(status) {
 function formatDate(d) {
   if (!d) return '-';
   return new Date(d).toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
+}
+
+// ============================================================
+// ADMIN PWA SERVICE WORKER, INSTALL & ADMIN PUSH NOTIFICATIONS
+// ============================================================
+let _adminSwReg = null;
+let _adminWaitingSw = null;
+let _adminDeferredInstall = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  _adminDeferredInstall = e;
+  const btn = document.getElementById('adminInstallBtn');
+  if (btn) btn.style.display = 'inline-flex';
+});
+
+window.addEventListener('appinstalled', () => {
+  _adminDeferredInstall = null;
+  const btn = document.getElementById('adminInstallBtn');
+  if (btn) btn.style.display = 'none';
+  toast('Swamy Bakery Admin installed!', 'green');
+});
+
+async function triggerAdminInstall() {
+  if (_adminDeferredInstall) {
+    _adminDeferredInstall.prompt();
+    const choice = await _adminDeferredInstall.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') _adminDeferredInstall = null;
+    return;
+  }
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  toast(
+    isIos
+      ? 'On iPhone/iPad: tap Share → Add to Home Screen in Safari.'
+      : 'Use your browser menu (⋮) → Install app / Add to Home Screen.',
+    'default'
+  );
+}
+
+function applyAdminSwUpdate() {
+  if (_adminWaitingSw) {
+    _adminWaitingSw.postMessage({ type: 'SKIP_WAITING' });
+  }
+  location.reload();
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' });
+      _adminSwReg = reg;
+      if (reg.waiting) {
+        _adminWaitingSw = reg.waiting;
+        document.getElementById('adminSwUpdateBar')?.classList.add('show');
+      }
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            _adminWaitingSw = nw;
+            document.getElementById('adminSwUpdateBar')?.classList.add('show');
+          }
+        });
+      });
+    } catch (err) {
+      console.warn('Admin SW registration skipped:', err.message);
+    }
+  });
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  return Uint8Array.from([...rawData].map(c => c.charCodeAt(0)));
+}
+
+function readAdminPushCheckboxes() {
+  return {
+    newOrder: Boolean(document.getElementById('ap-newOrder')?.checked),
+    orderCancelled: Boolean(document.getElementById('ap-orderCancelled')?.checked),
+    reconciliationAlert: Boolean(document.getElementById('ap-reconciliationAlert')?.checked),
+    lowStock: Boolean(document.getElementById('ap-lowStock')?.checked),
+    shiprocketFailure: Boolean(document.getElementById('ap-shiprocketFailure')?.checked),
+    shiprocketUpdate: Boolean(document.getElementById('ap-shiprocketUpdate')?.checked),
+  };
+}
+
+async function loadAdminPushState() {
+  const statusEl = document.getElementById('adminPushStatus');
+  const enBtn = document.getElementById('enableAdminPushBtn');
+  const disBtn = document.getElementById('disableAdminPushBtn');
+  if (!statusEl) return;
+
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    statusEl.textContent = 'Push notifications are not supported in this browser. On iPhone, install to Home Screen in Safari 16.4+ first.';
+    if (enBtn) enBtn.disabled = true;
+    return;
+  }
+
+  try {
+    const reg = _adminSwReg || await navigator.serviceWorker.getRegistration('/admin/');
+    const sub = await reg?.pushManager?.getSubscription();
+    const qs = sub?.endpoint ? `?endpoint=${encodeURIComponent(sub.endpoint)}` : '';
+    const res = await fetch(`${API_BASE}/admin/push/preferences${qs}`, { headers: authHeaders() });
+    const data = await res.json().catch(() => ({}));
+    const prefs = data.preferences || {};
+    Object.keys(prefs).forEach(k => {
+      const cb = document.getElementById('ap-' + k);
+      if (cb) cb.checked = Boolean(prefs[k]);
+    });
+
+    if (Notification.permission === 'denied') {
+      statusEl.innerHTML = '<strong style="color:var(--red)">Blocked in browser settings.</strong> Re-enable notifications for this site in your browser settings.';
+      if (enBtn) enBtn.style.display = 'none';
+      if (disBtn) disBtn.style.display = 'none';
+    } else if (sub && data.subscribed) {
+      statusEl.innerHTML = `<strong style="color:var(--green)">Active on this device</strong> (${data.deviceCount || 1} subscribed admin device${(data.deviceCount || 1) === 1 ? '' : 's'}).`;
+      if (enBtn) enBtn.style.display = 'none';
+      if (disBtn) disBtn.style.display = 'inline-flex';
+    } else {
+      statusEl.textContent = 'Not yet enabled on this device. Tap "Enable Admin Alerts" to receive instant paid order notifications.';
+      if (enBtn) enBtn.style.display = 'inline-flex';
+      if (disBtn) disBtn.style.display = 'none';
+    }
+  } catch {
+    statusEl.textContent = 'Unable to check push status right now.';
+  }
+}
+
+async function enableAdminPush() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    toast('Push notifications are not supported on this browser.', 'red');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    toast('Notifications are blocked in browser settings.', 'red');
+    return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      toast('Notification permission was not granted.', 'red');
+      loadAdminPushState();
+      return;
+    }
+    const vapidRes = await fetch(`${API_BASE}/push/vapid-public-key`);
+    const vapidData = await vapidRes.json();
+    if (!vapidData.publicKey) throw new Error('VAPID public key is not configured on server');
+
+    const reg = _adminSwReg || await navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' });
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidData.publicKey),
+      });
+    }
+    const saveRes = await fetch(`${API_BASE}/admin/push/subscribe`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        subscription: sub.toJSON(),
+        preferences: readAdminPushCheckboxes(),
+        deviceLabel: /mobile|android|iphone|ipad/i.test(navigator.userAgent) ? 'Admin Mobile' : 'Admin Desktop',
+      }),
+    });
+    const saved = await saveRes.json();
+    if (!saveRes.ok || !saved.success) throw new Error(saved.message || 'Failed to save admin subscription');
+    toast('Admin push alerts enabled!', 'green');
+    loadAdminPushState();
+  } catch (err) {
+    toast(err.message || 'Could not enable admin alerts', 'red');
+  }
+}
+
+async function disableAdminPush() {
+  try {
+    const reg = _adminSwReg || await navigator.serviceWorker.getRegistration('/admin/');
+    const sub = await reg?.pushManager?.getSubscription();
+    const endpoint = sub?.endpoint;
+    if (sub) await sub.unsubscribe();
+    if (endpoint) {
+      await fetch(`${API_BASE}/admin/push/unsubscribe`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ endpoint }),
+      });
+    }
+    toast('Admin push alerts disabled for this device.', 'default');
+    loadAdminPushState();
+  } catch (err) {
+    toast(err.message || 'Could not disable alerts', 'red');
+  }
+}
+
+async function saveAdminPushPrefs() {
+  try {
+    const res = await fetch(`${API_BASE}/admin/push/preferences`, {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify({ preferences: readAdminPushCheckboxes() }),
+    });
+    if (res.ok) toast('Notification preferences updated', 'green');
+  } catch {}
+}
+
+async function sendTestAdminPush() {
+  try {
+    const res = await fetch(`${API_BASE}/admin/push/test`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to send test alert');
+    if (data.total === 0) {
+      toast('Enable Admin Alerts on this device first before sending a test notification.', 'red');
+    } else {
+      toast(`Test alert dispatched to ${data.sent}/${data.total} admin device(s)!`, 'green');
+    }
+  } catch (err) {
+    toast(err.message || 'Test notification failed', 'red');
+  }
 }

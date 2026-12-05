@@ -14,6 +14,7 @@ const {
   checkPincodeServiceability,
 } = require('../services/shiprocket');
 const { sendOrderStatusPush } = require('../services/push');
+const { sendAdminAlert } = require('../services/adminPush');
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -212,6 +213,13 @@ router.post('/webhook', async (req, res) => {
     await order.save();
     if (order.status !== oldStatus) {
       sendOrderStatusPush(order).catch(() => {});
+      sendAdminAlert({
+        type: 'shiprocketUpdate',
+        title: `Shiprocket Update #${order.orderId}`,
+        body: `Shipment status updated to ${order.shiprocketStatus || order.status}.`,
+        url: '/admin/#orders',
+        tag: `admin-sr-${order.orderId}-${order.status}`,
+      }).catch(() => {});
     }
 
     res.json({ success: true });

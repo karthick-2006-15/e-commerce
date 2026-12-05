@@ -1088,6 +1088,8 @@ describe('Payment-First Order Processing & Race Condition Tests', () => {
   });
 });
 
+
+
 describe('Automated Payment Reconciliation System Tests', () => {
   const mongoose = require('mongoose');
   const User = require('../models/User');
@@ -1422,6 +1424,8 @@ describe('Automated Payment Reconciliation System Tests', () => {
     }
   });
 });
+
+
 
 describe('Production Remediation, Caching, Pagination, Compression & Security Tests', () => {
   const mongoose = require('mongoose');
@@ -1879,6 +1883,237 @@ describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests',
       await PushSubscription.deleteMany({ endpoint: { $in: [ep1, ep2, epExpired] } }).catch(() => {});
       if (testCoupon) await Coupon.deleteOne({ _id: testCoupon._id }).catch(() => {});
       if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
+      if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
+      if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
+    }
+  });
+});
+
+describe('Swamy Bakery Admin Mobile PWA, Push Alerts & Dashboard API Tests', () => {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const Product = require('../models/Product');
+  const Order = require('../models/Order');
+  const PaymentSession = require('../models/PaymentSession');
+  const AdminPushSubscription = require('../models/AdminPushSubscription');
+  const { setAdminPushSenderForTest } = require('../services/adminPush');
+
+  let aServer;
+  let aBaseUrl;
+
+  function aReq(method, p, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(p, aBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (c) => { data += c; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  function signRzp(rzpOrderId, rzpPayId) {
+    const { keySecret } = getRazorpayConfig();
+    return crypto.createHmac('sha256', keySecret).update(`${rzpOrderId}|${rzpPayId}`).digest('hex');
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      aServer = app.listen(0, () => {
+        aBaseUrl = `http://127.0.0.1:${aServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    setAdminPushSenderForTest(null);
+    await new Promise((resolve) => aServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('serves isolated Admin PWA manifest, service worker (/admin/ scope), and no-store admin HTML', async () => {
+    const manifest = await aReq('GET', '/admin/manifest.webmanifest');
+    assert.equal(manifest.status, 200);
+    assert.equal(manifest.body.start_url, '/admin/');
+    assert.equal(manifest.body.scope, '/admin/');
+    assert.equal(manifest.body.display, 'standalone');
+    assert.ok(manifest.body.icons.some(i => i.src === '/assets/admin-icon-192.png'));
+
+    const sw = await aReq('GET', '/admin/sw.js');
+    assert.equal(sw.status, 200);
+    assert.equal(sw.headers['service-worker-allowed'], '/admin/');
+    assert.match(sw.headers['cache-control'], /no-cache/);
+    assert.match(sw.text, /url\.pathname\.startsWith\('\/api\/'\)/);
+    assert.match(sw.text, /showNotification/);
+
+    const html = await aReq('GET', '/admin/');
+    assert.equal(html.status, 200);
+    assert.match(html.headers['cache-control'], /no-store/);
+    assert.match(html.text, /\/admin\/manifest\.webmanifest/);
+    assert.match(html.text, /id="adminBottomNav"/);
+  });
+
+  it('enforces admin RBAC and Cache-Control: no-store on all /api/admin/* endpoints', async () => {
+    const userTok = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'u@example.com', role: 'user' }, process.env.JWT_SECRET);
+    const routes = [
+      ['GET', '/api/admin/dashboard-stats'],
+      ['GET', '/api/admin/push/preferences'],
+      ['POST', '/api/admin/push/subscribe'],
+      ['PUT', '/api/admin/push/preferences'],
+      ['POST', '/api/admin/push/unsubscribe'],
+      ['POST', '/api/admin/push/test'],
+    ];
+    for (const [m, p] of routes) {
+      const noAuth = await aReq(m, p);
+      assert.equal(noAuth.status, 401, `${m} ${p} must require auth`);
+      assert.match(noAuth.headers['cache-control'] || '', /no-store/);
+      const asUser = await aReq(m, p, {}, { Authorization: `Bearer ${userTok}` });
+      assert.equal(asUser.status, 403, `${m} ${p} must require admin role`);
+    }
+  });
+
+  it('verifies live dashboard stats, multi-device admin push, new-order + low-stock + cancellation alerts, deduplication & 410 cleanup', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const ts = Date.now();
+    const adminEmail = `apwa_admin_${ts}@example.com`;
+    const custEmail = `apwa_cust_${ts}@example.com`;
+    const ep1 = `https://push.admin.test/dev1-${ts}`;
+    const ep2 = `https://push.admin.test/dev2-${ts}`;
+    const epGone = `https://push.admin.test/gone-${ts}`;
+
+    let adminUser = null;
+    let custUser = null;
+    let testProd = null;
+    let createdSessionId = null;
+    let createdOrderId = null;
+    const adminAlerts = [];
+
+    try {
+      adminUser = await User.create({ name: 'PWA Admin', email: adminEmail, phone: '9876543211', password: 'HashedPassword#1', role: 'admin' });
+      custUser = await User.create({ name: 'PWA Cust', email: custEmail, phone: '9876543210', password: 'HashedPassword#1', role: 'user' });
+      // Stock 5 -> after 1 unit ordered, stock becomes 4 (<=5) -> triggers lowStock alert!
+      testProd = await Product.create({ name: `Admin Alert Murukku ${ts}`, price: 400, pricePerKg: 400, stock: 5, active: true, category: 'Snacks' });
+
+      const adminToken = jwt.sign({ id: adminUser._id.toString(), email: adminEmail, role: 'admin', tv: 0 }, process.env.JWT_SECRET);
+      const custToken = jwt.sign({ id: custUser._id.toString(), email: custEmail, role: 'user', tv: 0 }, process.env.JWT_SECRET);
+
+      setAdminPushSenderForTest(async (sub, payload) => {
+        if (sub.endpoint === epGone) {
+          const e = new Error('Gone');
+          e.statusCode = 410;
+          throw e;
+        }
+        adminAlerts.push({ endpoint: sub.endpoint, payload });
+      });
+
+      // 1. Subscribe 2 active admin devices + 1 expired device
+      const s1 = await aReq('POST', '/api/admin/push/subscribe', {
+        subscription: { endpoint: ep1, keys: { p256dh: 'k1', auth: 'a1' } },
+        deviceLabel: 'Owner Phone',
+      }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(s1.status, 201);
+
+      const s2 = await aReq('POST', '/api/admin/push/subscribe', {
+        subscription: { endpoint: ep2, keys: { p256dh: 'k2', auth: 'a2' } },
+        deviceLabel: 'Kitchen Tablet',
+      }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(s2.status, 201);
+
+      await AdminPushSubscription.create({
+        endpoint: epGone,
+        keys: { p256dh: 'k3', auth: 'a3' },
+        adminId: adminUser._id,
+      });
+
+      // 2. Test notification dispatches to both active devices and auto-deletes 410 device
+      const testPush = await aReq('POST', '/api/admin/push/test', {}, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(testPush.status, 200);
+      assert.equal(testPush.body.sent, 2);
+      assert.equal(await AdminPushSubscription.countDocuments({ endpoint: epGone }), 0, '410 admin sub must be cleaned up');
+
+      // 3. Unpaid PaymentSession sends 0 new-order admin alerts
+      const rzpOrderId = `order_apwa_${ts}`;
+      const rzpPayId = `pay_apwa_${ts}`;
+      createdSessionId = `PS-APWA-${ts}`;
+      await PaymentSession.create({
+        sessionId: createdSessionId,
+        idempotencyKey: `idem_apwa_${ts}`,
+        razorpayOrderId: rzpOrderId,
+        userId: custUser._id,
+        items: [{ id: testProd._id.toString(), name: testProd.name, price: 200, weight: '500g', qty: 1 }],
+        address: { firstName: 'PWA', lastName: 'Cust', phone: '9876543210', email: custEmail, line1: '5 Neyyoor Rd', city: 'Kanyakumari', state: 'Tamil Nadu', pincode: '629802' },
+        subtotal: 200,
+        deliveryCharge: 49,
+        total: 249,
+        status: 'created',
+      });
+      assert.equal(adminAlerts.filter(a => a.payload.title.includes('New Paid Order')).length, 0);
+
+      // 4. Verify Razorpay payment -> creates confirmed order -> triggers New Paid Order + Low Stock admin alerts
+      const confirm = await aReq('POST', '/api/orders', {
+        sessionId: createdSessionId,
+        payment: { method: 'online', razorpay_order_id: rzpOrderId, razorpay_payment_id: rzpPayId, razorpay_signature: signRzp(rzpOrderId, rzpPayId) },
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(confirm.status, 200);
+      createdOrderId = confirm.body.order.orderId;
+      await new Promise(r => setTimeout(r, 150));
+
+      assert.equal(adminAlerts.filter(a => a.payload.title.includes(`New Paid Order #${createdOrderId}`)).length, 2);
+      assert.equal(adminAlerts.filter(a => a.payload.title === 'Low Stock Alert').length, 2);
+
+      // 5. Live Dashboard Stats reflect new paid order & low-stock product with Cache-Control: no-store
+      const dash = await aReq('GET', '/api/admin/dashboard-stats', null, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(dash.status, 200);
+      assert.match(dash.headers['cache-control'] || '', /no-store/);
+      assert.ok(dash.body.stats.todayPaidOrders >= 1);
+      assert.ok(dash.body.stats.todayRevenue >= 249);
+      assert.ok(dash.body.stats.lowStockProducts.some(p => p.name === testProd.name));
+      assert.ok(dash.body.stats.recentOrders.some(o => o.orderId === createdOrderId));
+
+      // 6. Order cancellation triggers deduplicated Order Cancelled admin alert
+      const cancelRes = await aReq('PUT', `/api/orders/${createdOrderId}`, { status: 'cancelled' }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(cancelRes.status, 200);
+      await new Promise(r => setTimeout(r, 150));
+      assert.equal(adminAlerts.filter(a => a.payload.title.includes(`Order Cancelled #${createdOrderId}`)).length, 2);
+
+      // 7. Unsubscribe removes admin device cleanly
+      const unsub = await aReq('POST', '/api/admin/push/unsubscribe', { endpoint: ep1 }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(unsub.status, 200);
+      assert.equal(await AdminPushSubscription.countDocuments({ endpoint: ep1 }), 0);
+    } finally {
+      setAdminPushSenderForTest(null);
+      if (createdOrderId) await Order.deleteOne({ orderId: createdOrderId }).catch(() => {});
+      if (createdSessionId) await PaymentSession.deleteOne({ sessionId: createdSessionId }).catch(() => {});
+      await AdminPushSubscription.deleteMany({ endpoint: { $in: [ep1, ep2, epGone] } }).catch(() => {});
+      if (testProd) await Product.deleteOne({ _id: testProd._id }).catch(() => {});
       if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
       if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
     }
