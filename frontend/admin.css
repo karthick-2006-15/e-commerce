@@ -217,6 +217,25 @@ html,body{overflow-x:clip;max-width:100%}
 .status-kpi .k-lbl{font-size:0.7rem;text-transform:uppercase;letter-spacing:0.8px;color:var(--text2)}
 .status-kpi .k-val{font-size:1.35rem;font-weight:700;color:var(--text);font-family:'Playfair Display',serif;margin-top:2px}
 
+/* MULTI-CATEGORY SELECTOR */
+.multi-cat-picker{background:var(--surface2);border:1px solid var(--border2);border-radius:var(--radius);padding:0.65rem;display:flex;flex-direction:column;gap:0.55rem}
+.multi-cat-chips{display:flex;flex-wrap:wrap;gap:6px;min-height:28px;align-items:center}
+.multi-cat-empty-hint{font-size:0.78rem;color:var(--text3);font-style:italic}
+.cat-tag-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:100px;background:rgba(31,42,68,0.10);color:var(--color-primary);font-size:0.78rem;font-weight:600;border:1px solid rgba(31,42,68,0.18)}
+.cat-tag-chip.kumari{background:rgba(201,150,43,0.18);color:#7A5306;border-color:rgba(201,150,43,0.45)}
+.cat-tag-remove{background:none;border:none;color:inherit;cursor:pointer;font-size:0.85rem;line-height:1;padding:2px 4px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center}
+.cat-tag-remove:hover{background:rgba(0,0,0,0.12)}
+.multi-cat-search{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:0.84rem;color:var(--text);font-family:'DM Sans',sans-serif;outline:none}
+.multi-cat-search:focus{border-color:var(--color-accent)}
+.multi-cat-options{max-height:175px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding-right:2px}
+.multi-cat-option{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:42px;border:1px solid transparent;transition:background 0.15s,border-color 0.15s;user-select:none}
+.multi-cat-option:hover{background:var(--surface)}
+.multi-cat-option.selected{background:rgba(201,150,43,0.12);border-color:rgba(201,150,43,0.35)}
+.multi-cat-option input[type="checkbox"]{width:18px;height:18px;accent-color:var(--color-cta);cursor:pointer;flex-shrink:0}
+.multi-cat-option-name{font-size:0.85rem;font-weight:600;color:var(--text);flex:1}
+.multi-cat-option-slug{font-size:0.72rem;color:var(--text3)}
+.product-cat-badges{display:flex;flex-wrap:wrap;gap:4px}
+
 /* RESPONSIVE */
 @media(max-width:900px){
   .sidebar{transform:translateX(-100%)}

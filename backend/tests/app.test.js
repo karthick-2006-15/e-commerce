@@ -4,14 +4,76 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
 
+process.env.NODE_ENV = 'test';
+if (process.env.TEST_MONGO_URI) {
+  process.env.MONGO_URI = process.env.TEST_MONGO_URI;
+}
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
 process.env.RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'test-rzp-secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'test-webhook-secret';
 
+const TEST_RUN_STARTED_AT = new Date();
+
 const { parseWeightGrams, getPriceByWeight } = require('../utils/pricing');
-const { buildShiprocketPayload, mapShiprocketStatusToOrderStatus, parseItemWeightKg } = require('../services/shiprocket');
+const {
+  buildShiprocketPayload,
+  mapShiprocketStatusToOrderStatus,
+  parseItemWeightKg,
+  setShiprocketSyncForTest,
+  syncOrderToShiprocket,
+  getSRToken,
+} = require('../services/shiprocket');
 const { getRazorpayConfig, verifyPaymentSignature, verifyWebhookSignature } = require('../services/razorpay');
 const app = require('../server');
+
+// Default test-mode Shiprocket mock: validates payload and records calls without EVER hitting live Shiprocket API
+const globalMockShiprocketCalls = [];
+function installDefaultShiprocketMock() {
+  setShiprocketSyncForTest(async (order, payload) => {
+    globalMockShiprocketCalls.push({ orderId: order.orderId, mode: order.payment?.mode, payload });
+    return {
+      order_id: `MOCK-SR-ORD-${order.orderId}`,
+      shipment_id: `MOCK-SR-SHP-${order.orderId}`,
+      awb_code: `MOCKAWB${Date.now().toString().slice(-6)}`,
+      courier_name: 'MockCourier',
+      status: 'Order Created',
+    };
+  });
+}
+installDefaultShiprocketMock();
+
+/**
+ * Safely deletes ONLY test-generated telemetry (SecurityEvent & PaymentAuditLog)
+ * created on or after `sinceDate` from localhost / isolated test identifiers.
+ * Never touches pre-existing or genuine production records.
+ */
+async function cleanupTestTelemetry(sinceDate = TEST_RUN_STARTED_AT, extraRzpOrderIds = []) {
+  const mongoose = require('mongoose');
+  if (mongoose.connection.readyState !== 1) return;
+  const SecurityEvent = require('../models/SecurityEvent');
+  const PaymentAuditLog = require('../models/PaymentAuditLog');
+
+  await SecurityEvent.deleteMany({
+    createdAt: { $gte: sinceDate },
+    $or: [
+      { ip: { $in: ['::ffff:127.0.0.1', '127.0.0.1', '::1'] } },
+      { userId: '507f1f77bcf86cd799439011' },
+    ],
+  }).catch(() => {});
+
+  const auditOr = [
+    { paymentId: /^pay_(pf|rec|e2e|wh|srtest)_/i },
+    { razorpayOrderId: /^order_(pf|rec|e2e|wh|srtest)_/i },
+    { sessionId: /^(PAY-UNPAID|PAY-PAID|PAY-SR|PS-REC|PS-WH|PS-SRTEST)/i },
+  ];
+  if (extraRzpOrderIds.length) {
+    auditOr.push({ razorpayOrderId: { $in: extraRzpOrderIds } });
+  }
+  await PaymentAuditLog.deleteMany({
+    createdAt: { $gte: sinceDate },
+    $or: auditOr,
+  }).catch(() => {});
+}
 
 let server;
 let baseUrl;
@@ -759,6 +821,7 @@ describe('Account Recovery, OTP Security & Password Change Tests', () => {
       assert.equal(finalLogin.status, 200);
     } finally {
       await User.deleteOne({ email: testEmail }).catch(() => {});
+      await cleanupTestTelemetry();
     }
   });
 });
@@ -1081,6 +1144,7 @@ describe('Payment-First Order Processing & Race Condition Tests', () => {
     } finally {
       if (createdOrderIds.length) await Order.deleteMany({ orderId: { $in: createdOrderIds } }).catch(() => {});
       if (createdSessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
+      await cleanupTestTelemetry(TEST_RUN_STARTED_AT);
       if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
       if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
       if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
@@ -1418,6 +1482,7 @@ describe('Automated Payment Reconciliation System Tests', () => {
       if (createdOrderIds.length) await Order.deleteMany({ orderId: { $in: createdOrderIds } }).catch(() => {});
       if (createdSessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
       if (createdRzpOrderIds.length) await PaymentAuditLog.deleteMany({ razorpayOrderId: { $in: createdRzpOrderIds } }).catch(() => {});
+      await cleanupTestTelemetry(TEST_RUN_STARTED_AT, createdRzpOrderIds);
       if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
       if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
       if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
@@ -1586,6 +1651,7 @@ describe('Production Remediation, Caching, Pagination, Compression & Security Te
       if (!prevSettings) {
         await StoreSettings.deleteOne({ key: 'default' }).catch(() => {});
       }
+      await cleanupTestTelemetry();
     }
 
     // 4. Verify MongoDB explain() uses IXSCAN on Order { userId, createdAt }
@@ -1887,6 +1953,7 @@ describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests',
       if (createdOrderId) await Order.deleteOne({ orderId: createdOrderId }).catch(() => {});
       if (createdSessionId) await PaymentSession.deleteOne({ sessionId: createdSessionId }).catch(() => {});
       await PushSubscription.deleteMany({ endpoint: { $in: [ep1, ep2, epExpired] } }).catch(() => {});
+      await cleanupTestTelemetry();
       if (testCoupon) await Coupon.deleteOne({ _id: testCoupon._id }).catch(() => {});
       if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
       if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
@@ -2139,6 +2206,7 @@ describe('Swamy Bakery Admin Mobile PWA, Push Alerts & Dashboard API Tests', () 
       if (createdOrderId) await Order.deleteOne({ orderId: createdOrderId }).catch(() => {});
       if (createdSessionId) await PaymentSession.deleteOne({ sessionId: createdSessionId }).catch(() => {});
       await AdminPushSubscription.deleteMany({ endpoint: { $in: [ep1, ep2, epGone] } }).catch(() => {});
+      await cleanupTestTelemetry();
       if (testProd) await Product.deleteOne({ _id: testProd._id }).catch(() => {});
       if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
       if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
@@ -2330,6 +2398,441 @@ describe('Razorpay Webhook Migration, Strict Secret & Event Idempotency Tests', 
       if (orderIds.length) await Order.deleteMany({ orderId: { $in: orderIds } }).catch(() => {});
       if (sessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: sessionIds } }).catch(() => {});
       if (rzpOrderIds.length) await PaymentAuditLog.deleteMany({ razorpayOrderId: { $in: rzpOrderIds } }).catch(() => {});
+      await cleanupTestTelemetry(TEST_RUN_STARTED_AT, rzpOrderIds);
+      if (testProd) await Product.deleteOne({ _id: testProd._id }).catch(() => {});
+    }
+  });
+});
+
+describe('Kumari Special & Multi-Category Product System Tests', () => {
+  const adminToken = jwt.sign({ id: '507f1f77bcf86cd799439099', email: 'admin@swamybakery.com', role: 'admin' }, process.env.JWT_SECRET);
+  let mcServer;
+  let mcBaseUrl;
+
+  function mcReq(method, reqPath, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(reqPath, mcBaseUrl);
+      const payload = body !== null ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload !== null) req.write(payload);
+      req.end();
+    });
+  }
+
+  before(async () => {
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState === 0) {
+      const uri = (process.env.MONGO_URI || process.env.MONGODB_URI || '').replace(/^["']|["']$/g, '').trim();
+      if (uri) await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+    }
+    await new Promise((resolve) => {
+      mcServer = app.listen(0, () => {
+        mcBaseUrl = `http://127.0.0.1:${mcServer.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(() => new Promise((resolve) => {
+    const mongoose = require('mongoose');
+    mcServer.close(() => {
+      mongoose.connection.close().catch(() => {}).finally(resolve);
+    });
+  }));
+
+  it('GET / renders Kanyakumari Special carousel slide with optimized WebP hero and CTA to /category/kumari-special', async () => {
+    const res = await mcReq('GET', '/');
+    assert.equal(res.status, 200);
+    assert.ok(res.text.includes('A TASTE OF OUR HOMELAND'), 'Homepage must include small label');
+    assert.ok(res.text.includes('Kanyakumari Special'), 'Homepage must include Kanyakumari Special heading');
+    assert.ok(res.text.includes('Discover the authentic flavours of Kanyakumari with traditional snacks and delicious local favourites.'));
+    assert.ok(res.text.includes('Explore Kanyakumari Special'));
+    assert.ok(res.text.includes('href="/category/kumari-special"'));
+    assert.ok(res.text.includes('/assets/hero-kanyakumari.webp'));
+    assert.ok(res.text.includes('/assets/hero-kanyakumari-mobile.webp'));
+    assert.equal(res.text.includes('Madras Mixture & Murukku'), false, 'Old slide heading must be replaced');
+    assert.equal(res.text.includes('Shop Savouries'), false, 'Old slide CTA must be replaced');
+  });
+
+  it('GET /category/kumari-special serves SEO title, meta description, canonical, OG tags & Breadcrumb+CollectionPage JSON-LD', async () => {
+    const res = await mcReq('GET', '/category/kumari-special');
+    assert.equal(res.status, 200);
+    assert.ok(res.text.includes('<title>Kumari Special Snacks | Swamy Bakery</title>'));
+    assert.ok(res.text.includes('Discover authentic Kanyakumari special snacks, banana chips and traditional favourites from Swamy Bakery.'));
+    assert.ok(res.text.includes('href="https://swamybakery.in/category/kumari-special"'));
+    assert.ok(res.text.includes('property="og:url" content="https://swamybakery.in/category/kumari-special"'));
+    assert.ok(res.text.includes('hero-kanyakumari.webp'));
+    assert.ok(res.text.includes('"@type":"BreadcrumbList"'));
+    assert.ok(res.text.includes('"@type":"CollectionPage"'));
+    assert.ok(res.text.includes('"name":"Kanyakumari Special"'));
+    assert.ok(res.text.includes('"alternateName":"Kumari Special"'));
+  });
+
+  it('GET /sitemap.xml includes /category/kumari-special exactly once with no duplicate category URLs', async () => {
+    const res = await mcReq('GET', '/sitemap.xml');
+    assert.equal(res.status, 200);
+    assert.ok(res.text.includes('<loc>https://swamybakery.in/category/kumari-special</loc>'));
+    const locs = [...res.text.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+    assert.equal(new Set(locs).size, locs.length, 'Sitemap must have zero duplicate URLs');
+    assert.equal(locs.filter(u => u.endsWith('/category/kumari-special')).length, 1);
+  });
+
+  it('Storefront multi-category queries return the same Banana chips product ID under both Chips and Kumari Special with pagination and zero duplicates', async (t) => {
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState !== 1) return t.skip('MongoDB unavailable');
+
+    const [chipsRes, kumariSlugRes, kumariNameRes, pageRes, searchRes] = await Promise.all([
+      mcReq('GET', '/api/products?category=chips'),
+      mcReq('GET', '/api/products?category=kumari-special'),
+      mcReq('GET', '/api/products?category=Kumari%20Special'),
+      mcReq('GET', '/api/products?category=kumari-special&page=1&limit=1'),
+      mcReq('GET', '/api/products?search=banana'),
+    ]);
+
+    assert.equal(chipsRes.status, 200);
+    assert.equal(kumariSlugRes.status, 200);
+    assert.equal(kumariNameRes.status, 200);
+    assert.equal(pageRes.status, 200);
+    assert.equal(searchRes.status, 200);
+
+    assert.equal(kumariSlugRes.body.categoryMeta?.name, 'Kumari Special');
+    assert.equal(kumariSlugRes.body.categoryMeta?.slug, 'kumari-special');
+    assert.equal(kumariSlugRes.body.categoryMeta?.displayHeading, 'Kanyakumari Special');
+
+    const chipsBanana = chipsRes.body.products.find(p => /banana chips/i.test(p.name));
+    const kumariBanana = kumariSlugRes.body.products.find(p => /banana chips/i.test(p.name));
+    assert.ok(chipsBanana, 'Banana chips must appear in Chips category');
+    assert.ok(kumariBanana, 'Banana chips must appear in Kumari Special category');
+    assert.equal(String(chipsBanana._id), String(kumariBanana._id), 'Both categories must reference the exact same MongoDB product ID');
+
+    // No duplicate product IDs in any listing
+    for (const r of [chipsRes, kumariSlugRes, kumariNameRes, searchRes]) {
+      const ids = r.body.products.map(p => String(p._id));
+      assert.equal(new Set(ids).size, ids.length, 'Product listing must not contain duplicate cards');
+    }
+
+    // Pagination check
+    assert.equal(pageRes.body.count, 1);
+    assert.ok(pageRes.body.pagination.total >= 1);
+    assert.equal(pageRes.body.pagination.limit, 1);
+  });
+
+  it('Admin multi-category CRUD, invalid category ID rejection, and immediate cache invalidation', async (t) => {
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState !== 1) return t.skip('MongoDB unavailable');
+
+    const Category = require('../models/Category');
+    const Product = require('../models/Product');
+    const authHdr = { Authorization: `Bearer ${adminToken}` };
+
+    const catsRes = await mcReq('GET', '/api/categories');
+    assert.equal(catsRes.status, 200);
+    const chipsCat = catsRes.body.categories.find(c => c.slug === 'chips' || /^chips$/i.test(c.name));
+    const kumariCat = catsRes.body.categories.find(c => c.slug === 'kumari-special' || /^kumari special$/i.test(c.name));
+    const mixtureCat = catsRes.body.categories.find(c => c.slug === 'mixture' || /^mixture$/i.test(c.name));
+    assert.ok(chipsCat && kumariCat && mixtureCat, 'Base categories Chips, mixture, and Kumari Special must exist');
+
+    // Duplicate category creation must be rejected (409)
+    const dupCatRes = await mcReq('POST', '/api/categories', { name: 'kumari special' }, authHdr);
+    assert.equal(dupCatRes.status, 409);
+
+    // Reject malformed category ID, non-existent ObjectId, and empty array
+    const badFmt = await mcReq('POST', '/api/products', { name: 'Invalid Cat Test', price: 300, categories: ['not-an-objectid'] }, authHdr);
+    assert.equal(badFmt.status, 400);
+    const missingId = await mcReq('POST', '/api/products', { name: 'Missing Cat Test', price: 300, categories: [new mongoose.Types.ObjectId().toString()] }, authHdr);
+    assert.equal(missingId.status, 400);
+    const emptyArr = await mcReq('POST', '/api/products', { name: 'Empty Cat Test', price: 300, categories: [] }, authHdr);
+    assert.equal(emptyArr.status, 400);
+
+    let createdId = null;
+    try {
+      // Warm cache first
+      await mcReq('GET', '/api/products?category=kumari-special');
+      const warmHit = await mcReq('GET', '/api/products?category=kumari-special');
+      assert.equal(warmHit.headers['x-cache'], 'HIT');
+      const initialKumariTotal = warmHit.body.pagination.total;
+
+      // 1. Create product with TWO categories: Chips + Kumari Special
+      const createRes = await mcReq('POST', '/api/products', {
+        name: 'Test Nendran Multi-Cat Chips',
+        pricePerKg: 480,
+        price: 480,
+        stock: 25,
+        categories: [String(chipsCat._id), String(kumariCat._id)],
+      }, authHdr);
+      assert.equal(createRes.status, 201);
+      createdId = String(createRes.body.product._id);
+      assert.equal(createRes.body.product.categories.length, 2);
+      assert.deepEqual(createRes.body.product.categoryNames, [chipsCat.name, kumariCat.name]);
+
+      // Cache must be invalidated immediately (MISS) and new product appears in BOTH categories with same ID
+      const afterCreateKumari = await mcReq('GET', '/api/products?category=kumari-special');
+      assert.equal(afterCreateKumari.headers['x-cache'], 'MISS');
+      assert.equal(afterCreateKumari.body.pagination.total, initialKumariTotal + 1);
+      assert.ok(afterCreateKumari.body.products.some(p => String(p._id) === createdId));
+
+      const afterCreateChips = await mcReq('GET', '/api/products?category=chips');
+      assert.ok(afterCreateChips.body.products.some(p => String(p._id) === createdId));
+
+      // Category counts must also be invalidated and updated immediately
+      const catsAfterCreate = await mcReq('GET', '/api/categories');
+      assert.equal(catsAfterCreate.headers['x-cache'], 'MISS');
+      const kumariAfterCreate = catsAfterCreate.body.categories.find(c => String(c._id) === String(kumariCat._id));
+      assert.equal(kumariAfterCreate.productCount, initialKumariTotal + 1);
+
+      // 2. Edit product: add Mixture, remove Kumari Special
+      const updateRes = await mcReq('PUT', `/api/products/${createdId}`, {
+        categories: [String(chipsCat._id), String(mixtureCat._id)],
+      }, authHdr);
+      assert.equal(updateRes.status, 200);
+      assert.equal(updateRes.body.product.categories.length, 2);
+      assert.deepEqual(updateRes.body.product.categoryNames, [chipsCat.name, mixtureCat.name]);
+
+      // Immediately disappears from Kumari Special & appears in Mixture
+      const kumariAfterRemove = await mcReq('GET', '/api/products?category=kumari-special');
+      assert.equal(kumariAfterRemove.headers['x-cache'], 'MISS');
+      assert.equal(kumariAfterRemove.body.products.some(p => String(p._id) === createdId), false);
+      assert.equal(kumariAfterRemove.body.pagination.total, initialKumariTotal);
+
+      const mixtureAfterAdd = await mcReq('GET', '/api/products?category=mixture');
+      assert.ok(mixtureAfterAdd.body.products.some(p => String(p._id) === createdId));
+
+      // Verify single MongoDB document (no duplicates) & unchanged stock/price
+      const docs = await Product.find({ _id: createdId }).lean();
+      assert.equal(docs.length, 1);
+      assert.equal(docs[0].stock, 25);
+      assert.equal(docs[0].price, 480);
+
+      // Verify Category collection count unchanged
+      assert.ok((await Category.countDocuments({ slug: 'kumari-special' })) === 1);
+    } finally {
+      if (createdId) {
+        await mcReq('DELETE', `/api/products/${createdId}`, null, authHdr).catch(() => {});
+      }
+      await cleanupTestTelemetry();
+    }
+  });
+});
+
+describe('Shiprocket Isolation, Test-Mode Blocking & Live Sync Safeguard Tests', () => {
+  const mongoose = require('mongoose');
+  const Order = require('../models/Order');
+  const Product = require('../models/Product');
+  const PaymentSession = require('../models/PaymentSession');
+  const { finalizePaidSession } = require('../services/orderFinalizer');
+  const adminToken = jwt.sign({ id: '507f1f77bcf86cd799439098', email: 'admin@swamybakery.com', role: 'admin' }, process.env.JWT_SECRET);
+  let srServer;
+  let srBaseUrl;
+
+  function srReq(method, reqPath, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(reqPath, srBaseUrl);
+      const payload = body !== null ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => { data += chunk; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload !== null) req.write(payload);
+      req.end();
+    });
+  }
+
+  before(async () => {
+    if (mongoose.connection.readyState === 0) {
+      const uri = (process.env.MONGO_URI || process.env.MONGODB_URI || '').replace(/^["']|["']$/g, '').trim();
+      if (uri) await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+    }
+    await new Promise((resolve) => {
+      srServer = app.listen(0, () => {
+        srBaseUrl = `http://127.0.0.1:${srServer.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    installDefaultShiprocketMock();
+    await cleanupTestTelemetry();
+    await new Promise((resolve) => {
+      srServer.close(() => {
+        mongoose.connection.close().catch(() => {}).finally(resolve);
+      });
+    });
+  });
+
+  it('blocks real Shiprocket authentication under NODE_ENV=test', async () => {
+    await assert.rejects(() => getSRToken(true), /disabled in NODE_ENV=test/i);
+  });
+
+  it('blocks test-mode and unpaid orders from Shiprocket while allowing genuine live paid orders via mock injection', async (t) => {
+    if (mongoose.connection.readyState !== 1) return t.skip('MongoDB unavailable');
+
+    const ts = Date.now();
+    const createdOrderIds = [];
+    const createdSessionIds = [];
+    const createdRzpOrderIds = [];
+    let testProd = null;
+
+    const mockCalls = [];
+    setShiprocketSyncForTest(async (order, payload) => {
+      mockCalls.push({ orderId: order.orderId, mode: order.payment?.mode, payload });
+      return {
+        order_id: `SR-LIVE-MOCK-${ts}`,
+        shipment_id: `SHP-LIVE-MOCK-${ts}`,
+        awb_code: `AWB${String(ts).slice(-6)}`,
+        courier_name: 'Delhivery Surface',
+        status: 'Order Created',
+      };
+    });
+
+    try {
+      testProd = await Product.create({
+        name: `SR Guard Murukku ${ts}`,
+        category: 'mixture',
+        price: 400,
+        pricePerKg: 400,
+        stock: 20,
+        active: true,
+      });
+
+      const validAddr = {
+        firstName: 'Live',
+        lastName: 'Guard',
+        phone: '9876543210',
+        email: `srtest_${ts}@example.com`,
+        line1: '12 Market Road',
+        city: 'Nagercoil',
+        state: 'Tamil Nadu',
+        pincode: '629802',
+      };
+      const items = [{ id: testProd._id.toString(), name: testProd.name, price: 200, weight: '500g', weightGrams: 500, qty: 1 }];
+
+      // 1. Unpaid order must NEVER sync to Shiprocket
+      const unpaidId = `SWM-SRTEST-UNPAID-${ts}`;
+      await Order.create({
+        orderId: unpaidId,
+        items,
+        address: validAddr,
+        payment: { method: 'online', status: 'pending', mode: 'live' },
+        subtotal: 200,
+        deliveryCharge: 0,
+        total: 200,
+        status: 'confirmed',
+      });
+      createdOrderIds.push(unpaidId);
+      const unpaidSync = await syncOrderToShiprocket(unpaidId);
+      assert.equal(unpaidSync.synced, false);
+      assert.equal(unpaidSync.skipped, true);
+      assert.equal(mockCalls.length, 0, 'Unpaid order must make 0 Shiprocket calls');
+
+      // 2. Test-mode paid order must be BLOCKED from Shiprocket sync
+      const rzpTestOrd = `order_srtest_testmode_${ts}`;
+      const rzpTestPay = `pay_srtest_testmode_${ts}`;
+      createdRzpOrderIds.push(rzpTestOrd);
+      const testSess = await PaymentSession.create({
+        sessionId: `PS-SRTEST-TEST-${ts}`,
+        razorpayOrderId: rzpTestOrd,
+        mode: 'test',
+        items,
+        address: validAddr,
+        subtotal: 200,
+        deliveryCharge: 0,
+        total: 200,
+        status: 'created',
+      });
+      createdSessionIds.push(testSess.sessionId);
+
+      const testFinalized = await finalizePaidSession({
+        razorpayOrderId: rzpTestOrd,
+        razorpayPaymentId: rzpTestPay,
+        verifiedAmountPaise: 20000,
+        verifiedCurrency: 'INR',
+      });
+      createdOrderIds.push(testFinalized.order.orderId);
+      assert.equal(testFinalized.order.shiprocketSyncStatus, 'skipped');
+      assert.equal(mockCalls.length, 0, 'Test-mode order must NEVER trigger Shiprocket sync');
+
+      // POST /api/shiprocket/retry-failed must also ignore test-mode and unpaid orders
+      const retryRes = await srReq('POST', '/api/shiprocket/retry-failed', {}, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(retryRes.status, 200);
+      assert.equal(retryRes.body.attempted, 0, 'retry-failed must skip test-mode and unpaid orders');
+      assert.equal(mockCalls.length, 0);
+
+      // 3. Genuine LIVE paid order MUST synchronize cleanly via Shiprocket (mocked here) and stay idempotent
+      const rzpLiveOrd = `order_srtest_livemode_${ts}`;
+      const rzpLivePay = `pay_srtest_livemode_${ts}`;
+      createdRzpOrderIds.push(rzpLiveOrd);
+      const liveSess = await PaymentSession.create({
+        sessionId: `PS-SRTEST-LIVE-${ts}`,
+        razorpayOrderId: rzpLiveOrd,
+        mode: 'live',
+        items,
+        address: validAddr,
+        subtotal: 200,
+        deliveryCharge: 0,
+        total: 200,
+        status: 'created',
+      });
+      createdSessionIds.push(liveSess.sessionId);
+
+      const liveFinalized = await finalizePaidSession({
+        razorpayOrderId: rzpLiveOrd,
+        razorpayPaymentId: rzpLivePay,
+        verifiedAmountPaise: 20000,
+        verifiedCurrency: 'INR',
+      });
+      createdOrderIds.push(liveFinalized.order.orderId);
+      assert.equal(liveFinalized.order.status, 'confirmed');
+      assert.equal(liveFinalized.order.payment.mode, 'live');
+      assert.equal(liveFinalized.order.shiprocketSyncStatus, 'synced');
+      assert.equal(liveFinalized.order.shiprocketOrderId, `SR-LIVE-MOCK-${ts}`);
+      assert.equal(mockCalls.length, 1, 'Genuine live paid order must trigger Shiprocket sync exactly ONCE');
+
+      // Duplicate sync call must be idempotent (no 2nd call)
+      const dupSync = await syncOrderToShiprocket(liveFinalized.order.orderId);
+      assert.equal(dupSync.synced, true);
+      assert.equal(dupSync.duplicate, true);
+      assert.equal(mockCalls.length, 1, 'Repeated sync must not create duplicate Shiprocket shipment');
+    } finally {
+      installDefaultShiprocketMock();
+      if (createdOrderIds.length) await Order.deleteMany({ orderId: { $in: createdOrderIds } }).catch(() => {});
+      if (createdSessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
+      await cleanupTestTelemetry(TEST_RUN_STARTED_AT, createdRzpOrderIds);
       if (testProd) await Product.deleteOne({ _id: testProd._id }).catch(() => {});
     }
   });

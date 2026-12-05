@@ -353,12 +353,13 @@ async function finalizePaidSession({
     await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } }).catch(() => {});
   }
 
-  // 7. Trigger Shiprocket synchronization (non-fatal: paid order is preserved even if Shiprocket is down)
+  // 7. Trigger Shiprocket synchronization (non-fatal: paid order is preserved even if Shiprocket is down;
+  //    test-mode payment orders are automatically skipped inside syncOrderToShiprocket)
   let finalOrder = order;
   try {
     const sr = await syncOrderToShiprocket(order.orderId);
     if (sr.order) finalOrder = sr.order;
-    if (!sr.synced && sr.error) {
+    if (!sr.skipped && !sr.synced && sr.error) {
       if (req) logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
       sendAdminAlert({
         type: 'shiprocketFailure',

@@ -447,11 +447,15 @@
       <button class="modal-close" onclick="closeModal('productModal')">✕</button>
     </div>
     <div class="modal-body">
-      <div class="form-row">
-        <div class="form-group"><label>Product Name *</label><input type="text" id="p-name" placeholder="Black Forest Cake"/></div>
-        <div class="form-group">
-          <label>Category *</label>
-          <select id="p-cat"><option value="">Loading categories...</option></select>
+      <div class="form-group"><label>Product Name *</label><input type="text" id="p-name" placeholder="Banana Chips"/></div>
+      <div class="form-group">
+        <label>Categories * <span style="font-weight:400;color:var(--text3);font-size:0.74rem">(Select one or more)</span></label>
+        <div class="multi-cat-picker" id="p-categories-picker">
+          <div class="multi-cat-chips" id="p-cat-chips" aria-live="polite"></div>
+          <div class="multi-cat-search-wrap">
+            <input type="text" id="p-cat-search" class="multi-cat-search" placeholder="Search categories (e.g. Chips, Kumari Special)..." autocomplete="off" oninput="filterCategoryPicker(this.value)"/>
+          </div>
+          <div class="multi-cat-options" id="p-cat-options" role="group" aria-label="Product Categories"></div>
         </div>
       </div>
       <div class="form-row">

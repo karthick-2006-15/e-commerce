@@ -94,6 +94,8 @@ router.post('/retry-failed', auth, isAdmin, requireDb, async (req, res) => {
   try {
     const eligible = await Order.find({
       status: { $nin: ['pending', 'cancelled'] },
+      'payment.status': 'paid',
+      'payment.mode': { $ne: 'test' },
       shiprocketOrderId: null,
       shiprocketShipmentId: null,
       shiprocketSyncStatus: { $in: ['failed', 'pending'] },

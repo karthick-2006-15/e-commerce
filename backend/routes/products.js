@@ -1,22 +1,136 @@
-// routes/products.js — MongoDB version with short-TTL caching, pagination & static image storage
+// routes/products.js — MongoDB version with multi-category support, short-TTL caching, pagination & static image storage
 const express = require('express');
 const router  = express.Router();
 const mongoose = require('mongoose');
 const Product = require('../models/Product');
+const Category = require('../models/Category');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const { isSafeImage, persistImageIfBase64 } = require('../utils/imageStorage');
 const { getCache, setCache, invalidateCache } = require('../utils/cache');
 
-// ── GET ALL PRODUCTS (Cached + Paginated) ────────────────────
+function escapeRegex(str) {
+  return String(str).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+}
+
+function normalizeProductResponse(p, catMapById = new Map()) {
+  const rawIds = Array.isArray(p.categories) ? p.categories.map(id => String(id)) : [];
+  const namesFromIds = rawIds.map(id => catMapById.get(id)?.name).filter(Boolean);
+  let categoryNames = namesFromIds.length
+    ? [...new Set(namesFromIds)]
+    : (Array.isArray(p.categoryNames) && p.categoryNames.length ? [...new Set(p.categoryNames)] : (p.category ? [p.category] : []));
+  if (p.category && !categoryNames.some(n => n.toLowerCase() === p.category.toLowerCase()) && rawIds.length === 0) {
+    categoryNames = [p.category, ...categoryNames];
+  }
+  const categoryDetails = rawIds
+    .map(id => catMapById.get(id))
+    .filter(Boolean)
+    .map(c => ({ _id: c._id, name: c.name, slug: c.slug || Category.slugify(c.name) }));
+
+  return {
+    ...p,
+    category: p.category || categoryNames[0] || 'General',
+    categories: rawIds,
+    categoryNames,
+    categoryDetails,
+  };
+}
+
+async function resolveCategoryQuery(categoryParam) {
+  const trimmed = String(categoryParam || '').trim();
+  if (!trimmed) return null;
+  if (mongoose.Types.ObjectId.isValid(trimmed)) {
+    const byId = await Category.findById(trimmed).lean();
+    if (byId) return byId;
+  }
+  const slugCandidate = Category.slugify(trimmed);
+  const bySlugOrName = await Category.findOne({
+    $or: [
+      { slug: slugCandidate },
+      { name: new RegExp(`^${escapeRegex(trimmed)}$`, 'i') },
+    ],
+  }).lean();
+  if (bySlugOrName) return bySlugOrName;
+  const allCats = await Category.find({}).lean();
+  return allCats.find(c => Category.slugify(c.name) === slugCandidate) || null;
+}
+
+/**
+ * Validates and resolves product category assignments for POST/PUT.
+ * - When `categories` array is supplied, EVERY ID must be a valid existing Category ObjectId.
+ * - When only legacy `category` string is supplied, resolves matching Category doc if present.
+ */
+async function resolveCategoriesForWrite({ categories, category }, isUpdate = false) {
+  if (categories !== undefined) {
+    if (!Array.isArray(categories) || categories.length === 0) {
+      return { error: 'At least one category must be selected' };
+    }
+    const uniqueIds = [...new Set(categories.map(id => String(id || '').trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return { error: 'At least one valid category ID is required' };
+    }
+    const invalidFormat = uniqueIds.filter(id => !mongoose.Types.ObjectId.isValid(id));
+    if (invalidFormat.length > 0) {
+      return { error: `Invalid category ID(s): ${invalidFormat.join(', ')}` };
+    }
+    const foundDocs = await Category.find({ _id: { $in: uniqueIds } }).lean();
+    if (foundDocs.length !== uniqueIds.length) {
+      const foundSet = new Set(foundDocs.map(d => String(d._id)));
+      const missing = uniqueIds.filter(id => !foundSet.has(id));
+      return { error: `Category ID(s) not found: ${missing.join(', ')}` };
+    }
+    const byId = new Map(foundDocs.map(d => [String(d._id), d]));
+    const orderedDocs = uniqueIds.map(id => byId.get(id));
+    return {
+      categories: orderedDocs.map(d => d._id),
+      categoryNames: orderedDocs.map(d => d.name),
+      category: orderedDocs[0].name,
+    };
+  }
+
+  if (category !== undefined) {
+    const trimmed = String(category || '').trim();
+    if (!trimmed) {
+      if (isUpdate) return {};
+      return { categories: [], categoryNames: ['General'], category: 'General' };
+    }
+    const matched = await resolveCategoryQuery(trimmed);
+    if (matched) {
+      return {
+        categories: [matched._id],
+        categoryNames: [matched.name],
+        category: matched.name,
+      };
+    }
+    return {
+      categories: [],
+      categoryNames: [trimmed],
+      category: trimmed,
+    };
+  }
+
+  if (isUpdate) return {};
+  return { categories: [], categoryNames: ['General'], category: 'General' };
+}
+
+// ── GET ALL PRODUCTS (Cached + Paginated + Multi-Category) ───
 router.get('/', requireDb, async (req, res) => {
   try {
-    const { category, minPrice, maxPrice, sortBy, includeInactive } = req.query;
+    const { category, search, minPrice, maxPrice, sortBy, includeInactive } = req.query;
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 100));
     const skip = (page - 1) * limit;
 
-    const cacheKey = `products:${JSON.stringify({ category: category || '', minPrice: minPrice || '', maxPrice: maxPrice || '', sortBy: sortBy || '', includeInactive: includeInactive || '', page, limit })}`;
+    const cacheKey = `products:${JSON.stringify({
+      category: category || '',
+      search: search || '',
+      minPrice: minPrice || '',
+      maxPrice: maxPrice || '',
+      sortBy: sortBy || '',
+      includeInactive: includeInactive || '',
+      page,
+      limit,
+    })}`;
     const cached = getCache(cacheKey);
     if (cached) {
       res.set('Cache-Control', 'public, max-age=30');
@@ -24,33 +138,86 @@ router.get('/', requireDb, async (req, res) => {
       return res.json(cached);
     }
 
-    const filter = {};
+    const andClauses = [];
     if (includeInactive !== 'true') {
-      filter.active = { $ne: false };
+      andClauses.push({ active: { $ne: false } });
     }
+
+    let matchedCategory = null;
     if (category) {
-      const escaped = String(category).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
-      filter.category = { $regex: new RegExp(escaped, 'i') };
+      matchedCategory = await resolveCategoryQuery(category);
+      if (matchedCategory) {
+        const exactNameRegex = new RegExp(`^${escapeRegex(matchedCategory.name)}$`, 'i');
+        andClauses.push({
+          $or: [
+            { categories: matchedCategory._id },
+            { categoryNames: exactNameRegex },
+            { category: exactNameRegex },
+          ],
+        });
+      } else {
+        const escaped = escapeRegex(category);
+        const partialRegex = new RegExp(escaped, 'i');
+        andClauses.push({
+          $or: [
+            { categoryNames: partialRegex },
+            { category: partialRegex },
+          ],
+        });
+      }
     }
+
+    if (search && String(search).trim()) {
+      const searchRegex = new RegExp(escapeRegex(String(search).trim()), 'i');
+      andClauses.push({
+        $or: [
+          { name: searchRegex },
+          { category: searchRegex },
+          { categoryNames: searchRegex },
+          { description: searchRegex },
+          { tags: searchRegex },
+        ],
+      });
+    }
+
     if (minPrice || maxPrice) {
-      filter.price = {};
-      if (minPrice) filter.price.$gte = parseInt(minPrice, 10);
-      if (maxPrice) filter.price.$lte = parseInt(maxPrice, 10);
+      const priceFilter = {};
+      if (minPrice) priceFilter.$gte = parseInt(minPrice, 10);
+      if (maxPrice) priceFilter.$lte = parseInt(maxPrice, 10);
+      andClauses.push({ price: priceFilter });
     }
+
+    const filter = andClauses.length === 0 ? {} : (andClauses.length === 1 ? andClauses[0] : { $and: andClauses });
+
     let sort = { createdAt: -1 };
     if (sortBy === 'price_asc')  sort = { price:  1 };
     if (sortBy === 'price_desc') sort = { price: -1 };
     if (sortBy === 'rating')     sort = { rating: -1 };
+    if (sortBy === 'popular')    sort = { reviews: -1, rating: -1 };
 
-    const [products, total] = await Promise.all([
+    const [rawProducts, total, allCats] = await Promise.all([
       Product.find(filter).sort(sort).skip(skip).limit(limit).lean(),
       Product.countDocuments(filter),
+      Category.find({}).select('name slug displayHeading seoTitle seoDescription').lean(),
     ]);
+
+    const catMapById = new Map(allCats.map(c => [String(c._id), c]));
+    const products = rawProducts.map(p => normalizeProductResponse(p, catMapById));
 
     const payload = {
       success: true,
       count: products.length,
       pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+      ...(matchedCategory ? {
+        categoryMeta: {
+          _id: matchedCategory._id,
+          name: matchedCategory.name,
+          slug: matchedCategory.slug || Category.slugify(matchedCategory.name),
+          displayHeading: matchedCategory.displayHeading || '',
+          seoTitle: matchedCategory.seoTitle || '',
+          seoDescription: matchedCategory.seoDescription || '',
+        },
+      } : {}),
       products,
     };
     setCache(cacheKey, payload, 30000);
@@ -76,8 +243,14 @@ router.get('/:id', requireDb, async (req, res) => {
       return res.json(cached);
     }
 
-    const product = await Product.findById(req.params.id).lean();
-    if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
+    const rawProduct = await Product.findById(req.params.id).lean();
+    if (!rawProduct) return res.status(404).json({ success: false, message: 'Product not found' });
+    const allCats = Array.isArray(rawProduct.categories) && rawProduct.categories.length
+      ? await Category.find({ _id: { $in: rawProduct.categories } }).select('name slug').lean()
+      : [];
+    const catMapById = new Map(allCats.map(c => [String(c._id), c]));
+    const product = normalizeProductResponse(rawProduct, catMapById);
+
     const payload = { success: true, product };
     setCache(cacheKey, payload, 30000);
     res.set('Cache-Control', 'public, max-age=30');
@@ -91,7 +264,7 @@ router.get('/:id', requireDb, async (req, res) => {
 // ── ADD PRODUCT ──────────────────────────────────────────────
 router.post('/', auth, isAdmin, async (req, res) => {
   try {
-    const { name, category, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
+    const { name, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
     const parsedPrice = parseFloat(pricePerKg ?? price);
     if (!name || !String(name).trim() || Number.isNaN(parsedPrice) || parsedPrice <= 0) {
       return res.status(400).json({ success: false, message: 'Valid name and positive price are required' });
@@ -104,28 +277,36 @@ router.post('/', auth, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid image URL or data format' });
     }
 
+    const catResolution = await resolveCategoriesForWrite({ categories, category }, false);
+    if (catResolution.error) {
+      return res.status(400).json({ success: false, message: catResolution.error });
+    }
+
     const storedImage = image ? persistImageIfBase64(image, name) : '';
 
-    const product = await Product.create({
-      name:        String(name).trim(),
-      category:    category    || 'General',
-      price:       parsedPrice,
-      pricePerKg:  parsedPrice,
-      oldPrice:    parseFloat(oldPrice) || 0,
-      weight:      weight      || '',
-      badge:       badge       || '',
-      rating:      parseFloat(rating)   || 4.5,
-      emoji:       emoji       || '🍰',
-      image:       storedImage,
-      description: desc || description || '',
-      ingredients: ingredients || '',
-      tags:        tags        || [],
-      stock:       parsedStock,
-      active:      active !== undefined ? Boolean(active) : true,
-      reviews:     0,
+    const created = await Product.create({
+      name:          String(name).trim(),
+      category:      catResolution.category,
+      categories:    catResolution.categories,
+      categoryNames: catResolution.categoryNames,
+      price:         parsedPrice,
+      pricePerKg:    parsedPrice,
+      oldPrice:      parseFloat(oldPrice) || 0,
+      weight:        weight      || '',
+      badge:         badge       || '',
+      rating:        parseFloat(rating)   || 4.5,
+      emoji:         emoji       || '🍰',
+      image:         storedImage,
+      description:   desc || description || '',
+      ingredients:   ingredients || '',
+      tags:          tags        || [],
+      stock:         parsedStock,
+      active:        active !== undefined ? Boolean(active) : true,
+      reviews:       0,
     });
     invalidateCache('products');
-    res.status(201).json({ success: true, product });
+    invalidateCache('categories');
+    res.status(201).json({ success: true, product: created });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -137,7 +318,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
-    const { name, category, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
+    const { name, category, categories, price, pricePerKg, oldPrice, weight, badge, rating, emoji, image, desc, description, ingredients, tags, stock, active } = req.body;
     const parsedPrice = (pricePerKg ?? price) !== undefined ? parseFloat(pricePerKg ?? price) : undefined;
     if (parsedPrice !== undefined && (Number.isNaN(parsedPrice) || parsedPrice <= 0)) {
       return res.status(400).json({ success: false, message: 'Price must be a positive number' });
@@ -150,13 +331,20 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid image URL or data format' });
     }
 
+    const catResolution = await resolveCategoriesForWrite({ categories, category }, true);
+    if (catResolution.error) {
+      return res.status(400).json({ success: false, message: catResolution.error });
+    }
+
     const storedImage = image !== undefined ? (image ? persistImageIfBase64(image, name || req.params.id) : '') : undefined;
 
     const updated = await Product.findByIdAndUpdate(
       req.params.id,
       {
         ...(name        && { name: String(name).trim() }),
-        ...(category    && { category }),
+        ...(catResolution.category      !== undefined && { category: catResolution.category }),
+        ...(catResolution.categories    !== undefined && { categories: catResolution.categories }),
+        ...(catResolution.categoryNames !== undefined && { categoryNames: catResolution.categoryNames }),
         ...(parsedPrice !== undefined && { price: parsedPrice, pricePerKg: parsedPrice }),
         ...(oldPrice !== undefined && { oldPrice: parseFloat(oldPrice) || 0 }),
         ...(weight      !== undefined && { weight }),
@@ -174,6 +362,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     );
     if (!updated) return res.status(404).json({ success: false, message: 'Product not found' });
     invalidateCache('products');
+    invalidateCache('categories');
     res.json({ success: true, product: updated });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -189,6 +378,7 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
     const deleted = await Product.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ success: false, message: 'Product not found' });
     invalidateCache('products');
+    invalidateCache('categories');
     res.json({ success: true, message: 'Product deleted' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

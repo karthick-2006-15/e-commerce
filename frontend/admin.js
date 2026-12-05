@@ -262,11 +262,63 @@ async function loadDashboard() {
 // ============================================================
 // PRODUCTS
 // ============================================================
+function getProductCategoryNames(p) {
+  if (Array.isArray(p.categoryNames) && p.categoryNames.length) {
+    return [...new Set(p.categoryNames.filter(Boolean))];
+  }
+  if (Array.isArray(p.categories) && p.categories.length && allCategories.length) {
+    const names = p.categories
+      .map(cid => allCategories.find(c => String(c._id) === String(cid))?.name)
+      .filter(Boolean);
+    if (names.length) return [...new Set(names)];
+  }
+  return p.category ? [p.category] : [];
+}
+
+function getProductCategoryIds(p) {
+  const ids = new Set();
+  if (Array.isArray(p.categories)) {
+    p.categories.forEach(cid => { if (cid) ids.add(String(cid)); });
+  }
+  if (ids.size === 0 && allCategories.length) {
+    const names = getProductCategoryNames(p).map(n => n.toLowerCase());
+    allCategories.forEach(c => {
+      if (names.includes(String(c.name || '').toLowerCase())) ids.add(String(c._id));
+    });
+  }
+  return [...ids];
+}
+
+function productMatchesCategoryName(p, catName) {
+  const target = String(catName || '').trim().toLowerCase();
+  if (!target) return true;
+  return getProductCategoryNames(p).some(n => String(n).toLowerCase() === target);
+}
+
+let selectedProductCategoryIds = [];
+let categoryPickerSearchQuery = '';
+
+async function ensureCategoriesLoaded(force = false) {
+  if (force || allCategories.length === 0) {
+    try {
+      const res = await fetch(`${API_BASE}/categories`);
+      const data = await res.json();
+      allCategories = data.categories || [];
+    } catch {
+      toast('Could not load categories', 'red');
+    }
+  }
+  return allCategories;
+}
+
 async function loadProducts() {
   try {
-    const res  = await fetch(`${API_BASE}/products`);
-    if (!res.ok) throw new Error('Failed to load products');
-    const data = await res.json();
+    const [prodRes] = await Promise.all([
+      fetch(`${API_BASE}/products`),
+      ensureCategoriesLoaded(true),
+    ]);
+    if (!prodRes.ok) throw new Error('Failed to load products');
+    const data = await prodRes.json();
     allProducts = data.products || [];
   } catch (e) {
     allProducts = [];
@@ -277,83 +329,146 @@ async function loadProducts() {
 }
 
 function buildProductCatFilter() {
-  const cats = ['All', ...new Set(allProducts.map(p => p.category))];
+  const catNames = new Set();
+  allCategories.forEach(c => { if (c.name) catNames.add(c.name); });
+  allProducts.forEach(p => getProductCategoryNames(p).forEach(n => catNames.add(n)));
+  const cats = ['All', ...catNames];
   document.getElementById('productCatFilter').innerHTML = cats.map(c =>
-    `<div class="cat-pill ${c==='All'?'active':''}" onclick="filterProductsByCat('${c}',this)">${c}</div>`).join('');
+    `<div class="cat-pill ${c==='All'?'active':''}" onclick="filterProductsByCat('${escHtml(c).replace(/'/g, "\\'")}',this)">${escHtml(c)}</div>`).join('');
 }
 
 function filterProductsByCat(cat, el) {
   productFilter = cat;
   document.querySelectorAll('.cat-pill').forEach(p => p.classList.remove('active'));
   el.classList.add('active');
-  const list = cat === 'All' ? allProducts : allProducts.filter(p => p.category === cat);
+  const list = cat === 'All' ? allProducts : allProducts.filter(p => productMatchesCategoryName(p, cat));
   renderProducts(list);
 }
 
 function renderProducts(list) {
   document.getElementById('productCount').textContent = list.length;
-  document.getElementById('productsTable').innerHTML = list.length ? list.map(p => `
+  document.getElementById('productsTable').innerHTML = list.length ? list.map(p => {
+    const catNames = getProductCategoryNames(p);
+    const catBadges = catNames.length
+      ? `<div class="product-cat-badges">${catNames.map(cn => `<span class="badge ${cn.toLowerCase() === 'kumari special' ? 'badge-orange' : 'badge-blue'}">${escHtml(cn)}</span>`).join('')}</div>`
+      : '<span class="badge badge-gray">Unassigned</span>';
+    return `
     <tr>
-      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${p.image}" alt="${p.name}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${p.name}</div></div></td>
-      <td><span class="badge badge-blue">${p.category}</span></td>
+      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${escHtml(p.image)}" alt="${escHtml(p.name)}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${escHtml(p.name)}</div></div></td>
+      <td>${catBadges}</td>
       <td style="color:var(--orange);font-weight:700">₹${p.price}</td>
       <td><span style="text-decoration:line-through;color:var(--text3)">₹${p.oldPrice||'-'}</span></td>
-      <td>${p.badge ? `<span class="badge badge-orange">${p.badge}</span>` : '-'}</td>
+      <td>${p.badge ? `<span class="badge badge-orange">${escHtml(p.badge)}</span>` : '-'}</td>
       <td>⭐ ${p.rating||'4.5'}</td>
       <td><div class="action-btns">
-        <button class="icon-btn icon-btn-edit" onclick="openProductModal(${p.id||"'"+p._id+"'"})">✏️</button>
-        <button class="icon-btn icon-btn-del" onclick="deleteProduct(${p.id||"'"+p._id+"'"})"><i class="ph ph-trash"></i></button>
+        <button class="icon-btn icon-btn-edit" onclick="openProductModal(${p.id||"'"+p._id+"'"})" title="Edit Product">✏️</button>
+        <button class="icon-btn icon-btn-del" onclick="deleteProduct(${p.id||"'"+p._id+"'"})" title="Delete Product"><i class="ph ph-trash"></i></button>
       </div></td>
-    </tr>`).join('') : '<tr><td colspan="7"><div class="empty"><div class="icon">🧁</div><p>No products found</p></div></td></tr>';
+    </tr>`;
+  }).join('') : '<tr><td colspan="7"><div class="empty"><div class="icon">🧁</div><p>No products found</p></div></td></tr>';
 }
 
 function searchProducts(q) {
-  const list = allProducts.filter(p => p.name.toLowerCase().includes(q.toLowerCase()) || p.category.toLowerCase().includes(q.toLowerCase()));
+  const query = String(q || '').toLowerCase();
+  const list = allProducts.filter(p =>
+    (p.name || '').toLowerCase().includes(query) ||
+    getProductCategoryNames(p).some(cn => cn.toLowerCase().includes(query))
+  );
   renderProducts(list);
 }
 
-async function populateProductCategoryDropdown(selectedCategory = '') {
-  if (allCategories.length === 0) {
-    try {
-      const res = await fetch(`${API_BASE}/categories`);
-      const data = await res.json();
-      allCategories = data.categories || [];
-    } catch {
-      toast('Could not load categories', 'red');
-    }
-  }
-  const sel = document.getElementById('p-cat');
-  if (allCategories.length === 0) {
-    sel.innerHTML = '<option value="">No categories found — add one first</option>';
+function renderCategoryPicker() {
+  const chipsEl = document.getElementById('p-cat-chips');
+  const optionsEl = document.getElementById('p-cat-options');
+  if (!chipsEl || !optionsEl) return;
+
+  const selectedSet = new Set(selectedProductCategoryIds.map(String));
+  const selectedCats = selectedProductCategoryIds
+    .map(id => allCategories.find(c => String(c._id) === String(id)))
+    .filter(Boolean);
+
+  chipsEl.innerHTML = selectedCats.length
+    ? selectedCats.map(c => {
+        const isKumari = String(c.name || '').toLowerCase() === 'kumari special';
+        return `<span class="cat-tag-chip${isKumari ? ' kumari' : ''}" data-cat-chip="${escHtml(c._id)}">${escHtml(c.name)} <button type="button" class="cat-tag-remove" aria-label="Remove ${escHtml(c.name)}" onclick="toggleProductCategory('${escHtml(c._id)}')">&times;</button></span>`;
+      }).join('')
+    : '<span class="multi-cat-empty-hint">No categories selected yet — choose one or more below</span>';
+
+  const q = categoryPickerSearchQuery.trim().toLowerCase();
+  const filtered = q
+    ? allCategories.filter(c =>
+        String(c.name || '').toLowerCase().includes(q) ||
+        String(c.slug || '').toLowerCase().includes(q)
+      )
+    : allCategories;
+
+  if (!allCategories.length) {
+    optionsEl.innerHTML = '<div style="padding:8px;font-size:0.82rem;color:var(--text2)">No categories found — add one in Categories first.</div>';
     return;
   }
-  sel.innerHTML = allCategories.map(c =>
-    `<option value="${c.name}" ${c.name === selectedCategory ? 'selected' : ''}>${c.name}</option>`
-  ).join('');
+
+  optionsEl.innerHTML = filtered.length
+    ? filtered.map(c => {
+        const idStr = String(c._id);
+        const checked = selectedSet.has(idStr);
+        const slugText = c.slug ? `/category/${c.slug}` : '';
+        return `
+          <label class="multi-cat-option${checked ? ' selected' : ''}">
+            <input type="checkbox" value="${escHtml(idStr)}" ${checked ? 'checked' : ''} onchange="toggleProductCategory('${escHtml(idStr)}')"/>
+            <span class="multi-cat-option-name">${escHtml(c.name)}</span>
+            ${slugText ? `<span class="multi-cat-option-slug">${escHtml(slugText)}</span>` : ''}
+          </label>`;
+      }).join('')
+    : '<div style="padding:8px;font-size:0.82rem;color:var(--text3)">No matching categories.</div>';
+}
+
+function toggleProductCategory(catId) {
+  const idStr = String(catId);
+  const idx = selectedProductCategoryIds.indexOf(idStr);
+  if (idx >= 0) {
+    selectedProductCategoryIds.splice(idx, 1);
+  } else {
+    selectedProductCategoryIds.push(idStr);
+  }
+  renderCategoryPicker();
+}
+
+function filterCategoryPicker(q) {
+  categoryPickerSearchQuery = q || '';
+  renderCategoryPicker();
+}
+
+async function populateProductCategoryDropdown(selectedIds = []) {
+  await ensureCategoriesLoaded(true);
+  const validSet = new Set(allCategories.map(c => String(c._id)));
+  selectedProductCategoryIds = [...new Set((selectedIds || []).map(String).filter(id => validSet.has(id)))];
+  categoryPickerSearchQuery = '';
+  const searchInput = document.getElementById('p-cat-search');
+  if (searchInput) searchInput.value = '';
+  renderCategoryPicker();
 }
 
 async function openProductModal(id = null) {
   editingProductId = id;
   document.getElementById('productModalTitle').textContent = id ? 'Edit Product' : 'Add Product';
   clearImage();
-  const existingCategory = id ? (allProducts.find(x => x.id === id || x._id === id)?.category || '') : '';
-  await populateProductCategoryDropdown(existingCategory);
-  if (id) {
-    const p = allProducts.find(x => x.id === id || x._id === id);
-    if (p) {
-      document.getElementById('p-name').value     = p.name || '';
-      document.getElementById('p-cat').value      = p.category || '';
-      document.getElementById('p-price').value    = p.pricePerKg || p.price || '';
-      document.getElementById('p-oldprice').value = p.oldPrice || '';
-      document.getElementById('p-weight').value   = '';
-      document.getElementById('p-badge').value    = p.badge || '';
-      document.getElementById('p-rating').value   = p.rating || '';
-      document.getElementById('p-emoji').value    = p.emoji || '';
-      document.getElementById('p-desc').value     = p.desc || p.description || '';
-      document.getElementById('p-ingredients').value = p.ingredients || '';
-      document.getElementById('p-tags').value     = (p.tags || []).join(', ');
-      if (p.image) setImagePreview(p.image, p.image.startsWith('data:') ? 'Uploaded file' : 'URL: ' + p.image.slice(0,40) + '…');
-    }
+  await ensureCategoriesLoaded(true);
+  const existingProduct = id ? allProducts.find(x => x.id === id || x._id === id) : null;
+  const existingIds = existingProduct ? getProductCategoryIds(existingProduct) : [];
+  await populateProductCategoryDropdown(existingIds);
+  if (existingProduct) {
+    const p = existingProduct;
+    document.getElementById('p-name').value     = p.name || '';
+    document.getElementById('p-price').value    = p.pricePerKg || p.price || '';
+    document.getElementById('p-oldprice').value = p.oldPrice || '';
+    document.getElementById('p-weight').value   = '';
+    document.getElementById('p-badge').value    = p.badge || '';
+    document.getElementById('p-rating').value   = p.rating || '';
+    document.getElementById('p-emoji').value    = p.emoji || '';
+    document.getElementById('p-desc').value     = p.desc || p.description || '';
+    document.getElementById('p-ingredients').value = p.ingredients || '';
+    document.getElementById('p-tags').value     = (p.tags || []).join(', ');
+    if (p.image) setImagePreview(p.image, p.image.startsWith('data:') ? 'Uploaded file' : 'URL: ' + p.image.slice(0,40) + '…');
   } else {
     ['p-name','p-price','p-oldprice','p-weight','p-badge','p-rating','p-emoji','p-desc','p-ingredients','p-tags'].forEach(fid => document.getElementById(fid).value = '');
   }
@@ -364,13 +479,19 @@ async function saveProduct() {
   const name = document.getElementById('p-name').value.trim();
   const price = document.getElementById('p-price').value;
   if (!name || !price) { toast('Name and price are required', 'red'); return; }
+  if (!selectedProductCategoryIds.length) {
+    toast('Please select at least one category', 'red');
+    return;
+  }
 
+  const primaryCatObj = allCategories.find(c => String(c._id) === String(selectedProductCategoryIds[0]));
   const pricePerKg = parseFloat(price);
   const productData = {
     name,
     pricePerKg,
     price: pricePerKg, // keep price = pricePerKg for backward compat; frontend will compute by weight
-    category:  document.getElementById('p-cat').value,
+    categories: [...selectedProductCategoryIds],
+    category:  primaryCatObj ? primaryCatObj.name : '',
     oldPrice:  parseFloat(document.getElementById('p-oldprice').value) || 0,
     weight:    '', // weight handled on frontend via selector
     badge:     document.getElementById('p-badge').value.trim(),
@@ -758,17 +879,21 @@ function renderCategories() {
   document.getElementById('categoriesGrid').innerHTML = allCategories.length
     ? allCategories.map((c) => {
         const imgSrc = c.image || null;
-        const count  = allProducts.filter(p => p.category === c.name).length;
+        const count = typeof c.productCount === 'number'
+          ? c.productCount
+          : allProducts.filter(p => productMatchesCategoryName(p, c.name)).length;
+        const slugPath = c.slug ? `/category/${c.slug}` : '';
         return `
         <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:1.5rem;text-align:center;position:relative;overflow:hidden">
           <div style="width:72px;height:72px;border-radius:50%;margin:0 auto 0.8rem;overflow:hidden;background:var(--surface3);display:flex;align-items:center;justify-content:center;border:2px solid var(--border2)">
             ${imgSrc
-              ? `<img src="${imgSrc}" alt="${c.name}" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none';this.nextSibling.style.display='flex'"/><span style="display:none;font-size:2rem;width:100%;height:100%;align-items:center;justify-content:center">${c.emoji||'<i class="ph ph-cake"></i>'}</span>`
+              ? `<img src="${escHtml(imgSrc)}" alt="${escHtml(c.name)}" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none';this.nextSibling.style.display='flex'"/><span style="display:none;font-size:2rem;width:100%;height:100%;align-items:center;justify-content:center">${c.emoji||'<i class="ph ph-cake"></i>'}</span>`
               : `<span style="font-size:2rem">${c.emoji||'<i class="ph ph-cake"></i>'}</span>`}
           </div>
-          <div style="font-weight:600;color:var(--text);margin-bottom:4px">${c.name}</div>
+          <div style="font-weight:600;color:var(--text);margin-bottom:4px">${escHtml(c.name)}</div>
           <div style="font-size:0.75rem;color:var(--text2)">${count} product${count!==1?'s':''}</div>
-          <button class="icon-btn icon-btn-del" style="position:absolute;top:8px;right:8px" onclick="deleteCategory('${c._id}')"><i class="ph ph-trash"></i></button>
+          ${slugPath ? `<div style="font-size:0.7rem;color:var(--text3);margin-top:4px">${escHtml(slugPath)}</div>` : ''}
+          <button class="icon-btn icon-btn-del" style="position:absolute;top:8px;right:8px" onclick="deleteCategory('${escHtml(c._id)}')" title="Delete Category"><i class="ph ph-trash"></i></button>
         </div>`;
       }).join('')
     : '<div class="empty" style="grid-column:1/-1"><div class="icon">🗂️</div><p>No categories yet. Add one!</p></div>';

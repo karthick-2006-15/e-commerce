@@ -21,7 +21,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
 <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css?v=7">
+<link rel="stylesheet" href="/styles.css?v=8">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'"/>
 <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
@@ -118,7 +118,7 @@
 <nav class="nav" id="mainNav">
   <div class="nav-inner">
     <div class="nav-logo" onclick="navigate('home')">
-      <img src="logo.webp" alt="Swamy Bakery" width="38" height="38" class="nav-logo-icon" />
+      <img src="/logo.webp" alt="Swamy Bakery" width="38" height="38" class="nav-logo-icon" />
       <div class="nav-logo-text">Swamy Bakery<span>Est. 2000 · Kanyakumari</span></div>
     </div>
     <ul class="nav-links">
@@ -130,7 +130,7 @@
     </ul>
     <div class="nav-actions">
       <button type="button" class="nav-install-pill" id="desktopInstallBtn" onclick="handleInstallMenuClick()" title="Install Swamy Bakery App">
-        <img src="logo.webp" alt="" width="18" height="18" style="border-radius:4px"/>
+        <img src="/logo.webp" alt="" width="18" height="18" style="border-radius:4px"/>
         <span id="desktopInstallLabel">Install App</span>
       </button>
       <button type="button" class="nav-icon-btn" onclick="handleLoginClick()" title="Login / My Account" aria-label="Account" id="loginBtn">
@@ -153,7 +153,7 @@
 <aside class="mobile-drawer" id="mobileMenu" role="dialog" aria-modal="true" aria-label="Mobile Navigation" aria-hidden="true">
   <div class="drawer-header">
     <div class="drawer-brand">
-      <img src="logo.webp" alt="Swamy Bakery" width="34" height="34" class="drawer-brand-logo"/>
+      <img src="/logo.webp" alt="Swamy Bakery" width="34" height="34" class="drawer-brand-logo"/>
       <div>
         <div class="drawer-brand-name">Swamy Bakery</div>
         <div class="drawer-brand-sub">Est. 2000 · Kanyakumari</div>
@@ -173,7 +173,7 @@
     <div class="drawer-divider"></div>
     <div class="drawer-section-label">App &amp; Alerts</div>
     <a href="#install" class="drawer-link" id="mobileMenuInstallLink" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});handleInstallMenuClick();return false;">
-      <img src="logo.webp" alt="" width="18" height="18" style="border-radius:4px;flex-shrink:0"/>
+      <img src="/logo.webp" alt="" width="18" height="18" style="border-radius:4px;flex-shrink:0"/>
       <span id="mobileMenuInstallLabel">Install Swamy Bakery App</span>
     </a>
     <a href="#notifications" class="drawer-link" onclick="closeMobileMenu({skipScrollRestore:true,restoreFocus:false});_accountSection='notifications';navigate('account');scrollToAccountSection('notifications');return false;"><i class="ph ph-bell-ringing"></i> Notification Settings</a>
@@ -216,60 +216,65 @@
 
     <div class="popular-search-row" id="popularSearchRow" aria-label="Popular searches"></div>
   </section>
-  <section class="hero-carousel" id="heroCarousel">
+  <section class="hero-carousel" id="heroCarousel" role="region" aria-roledescription="carousel" aria-label="Featured Collections" tabindex="0">
     <div class="hero-slides" id="heroSlides">
       <!-- Slide 1 -->
-      <div class="hero-slide hero-slide-primary active" style="background-image: url('assets/hero-snacks.webp');">
+      <div class="hero-slide hero-slide-primary active" role="group" aria-roledescription="slide" aria-label="Slide 1 of 4: Fresh Homemade Snacks" style="background-image: url('/assets/hero-snacks.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h1 class="hero-title">Fresh Homemade Snacks Delivered Across India</h1>
           <p class="hero-subtitle">Authentic sweets, mixtures, and traditional snacks prepared with pure ingredients.</p>
           <div class="hero-actions">
-            <button class="btn-primary" onclick="navigate('shop')">Shop Now</button>
-            <button class="btn-hero-secondary" onclick="document.getElementById('homeCategories').scrollIntoView({behavior:'smooth'})">View Categories</button>
+            <button type="button" class="btn-primary" onclick="navigate('shop')">Shop Now</button>
+            <button type="button" class="btn-hero-secondary" onclick="document.getElementById('homeCategories').scrollIntoView({behavior:'smooth'})">View Categories</button>
           </div>
         </div>
       </div>
       <!-- Slide 2 -->
-      <div class="hero-slide" style="background-image: url('assets/hero-sweets.webp');">
+      <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="Slide 2 of 4: Traditional Sweets" style="background-image: url('/assets/hero-sweets.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
-          <h1 class="hero-title">Traditional Sweets</h1>
+          <h2 class="hero-title">Traditional Sweets</h2>
           <p class="hero-subtitle">Handcrafted sweets made using traditional recipes and pure ingredients.</p>
           <div class="hero-actions">
-            <button class="btn-primary" onclick="navigate('shop')">Explore Sweets</button>
+            <button type="button" class="btn-primary" onclick="navigate('shop')">Explore Sweets</button>
           </div>
         </div>
       </div>
-      <!-- Slide 3 -->
-      <div class="hero-slide" style="background-image: url('assets/hero-bakery.webp');">
-        <div class="hero-overlay"></div>
+      <!-- Slide 3: Kanyakumari Special -->
+      <div class="hero-slide hero-slide-kumari" role="group" aria-roledescription="slide" aria-label="Slide 3 of 4: Kanyakumari Special">
+        <picture class="hero-slide-media">
+          <source media="(max-width: 640px)" srcset="/assets/hero-kanyakumari-mobile.webp" type="image/webp"/>
+          <img class="hero-slide-img" src="/assets/hero-kanyakumari.webp" alt="Thiruvalluvar Statue and Vivekananda Rock Memorial along the Indian Ocean coastline in Kanyakumari at golden sunrise" loading="lazy" decoding="async"/>
+        </picture>
+        <div class="hero-overlay hero-overlay-kumari"></div>
         <div class="hero-content">
-          <h1 class="hero-title">Madras Mixture & Murukku</h1>
-          <p class="hero-subtitle">Crispy, spicy, and perfectly fried. The ultimate evening companions.</p>
+          <div class="hero-eyebrow-label">A TASTE OF OUR HOMELAND</div>
+          <h2 class="hero-title">Kanyakumari Special</h2>
+          <p class="hero-subtitle">Discover the authentic flavours of Kanyakumari with traditional snacks and delicious local favourites.</p>
           <div class="hero-actions">
-            <button class="btn-primary" onclick="navigate('shop')">Shop Savouries</button>
+            <a href="/category/kumari-special" class="btn-primary" id="heroKumariCta" onclick="openCategoryPage('kumari-special'); return false;">Explore Kanyakumari Special</a>
           </div>
         </div>
       </div>
       <!-- Slide 4 -->
-      <div class="hero-slide" style="background-image: url('assets/hero_banana_chips.webp');">
+      <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="Slide 4 of 4: Kanniyakumari Banana Chips" style="background-image: url('/assets/hero_banana_chips.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
-          <h1 class="hero-title">Kanniyakumari Banana Chips</h1>
+          <h2 class="hero-title">Kanniyakumari Banana Chips</h2>
           <p class="hero-subtitle">Authentic, crispy, and made with pure coconut oil.</p>
           <div class="hero-actions">
-            <button class="btn-primary" onclick="navigate('shop')">Shop Banana Chips</button>
+            <button type="button" class="btn-primary" onclick="openCategoryPage('chips')">Shop Banana Chips</button>
           </div>
         </div>
       </div>
     </div>
     
-    <div class="hero-dots" id="heroDots">
-      <span class="dot active" onclick="currentSlide(0)"></span>
-      <span class="dot" onclick="currentSlide(1)"></span>
-      <span class="dot" onclick="currentSlide(2)"></span>
-      <span class="dot" onclick="currentSlide(3)"></span>
+    <div class="hero-dots" id="heroDots" role="tablist" aria-label="Carousel slide selector">
+      <button type="button" class="dot active" role="tab" aria-label="Slide 1: Fresh Homemade Snacks" aria-selected="true" onclick="currentSlide(0)"></button>
+      <button type="button" class="dot" role="tab" aria-label="Slide 2: Traditional Sweets" aria-selected="false" onclick="currentSlide(1)"></button>
+      <button type="button" class="dot" role="tab" aria-label="Slide 3: Kanyakumari Special" aria-selected="false" onclick="currentSlide(2)"></button>
+      <button type="button" class="dot" role="tab" aria-label="Slide 4: Kanniyakumari Banana Chips" aria-selected="false" onclick="currentSlide(3)"></button>
     </div>
   </section>
 
@@ -517,23 +522,23 @@
   </div>
 </div>
 
-<!-- SHOP -->
+<!-- SHOP / CATEGORY PAGE -->
 <div class="page" id="page-shop">
   <div class="shop-hero">
     <div class="shop-hero-inner">
-      <h1>Our Snack Shop</h1>
-      <p>Freshly made snacks — delivered to your doorstep</p>
+      <nav class="shop-breadcrumbs" id="shopBreadcrumbs" aria-label="Breadcrumb" style="display:none"></nav>
+      <div class="shop-hero-eyebrow" id="shopHeroEyebrow" style="display:none"></div>
+      <h1 id="shopHeroTitle">Our Snack Shop</h1>
+      <p id="shopHeroDesc">Freshly made snacks — delivered to your doorstep</p>
       <div class="shop-search-wrap">
         <span class="shop-search-icon"><i class="ph ph-magnifying-glass"></i></span>
         <input type="text" class="shop-search" id="shopSearch" placeholder="Search snacks, sweets, cakes..." oninput="searchProducts(this.value)"/>
       </div>
       <div class="shop-category-chips" id="shopCategoryChips">
-        <button class="chip active" onclick="setCategoryFilter('All', this)">All</button>
-        <button class="chip" onclick="setCategoryFilter('Mixture', this)">Mixture</button>
-        <button class="chip" onclick="setCategoryFilter('Sweets', this)">Sweets</button>
-        <button class="chip" onclick="setCategoryFilter('Snacks', this)">Snacks</button>
-        <button class="chip" onclick="setCategoryFilter('Murukku', this)">Murukku</button>
-        <button class="chip" onclick="setCategoryFilter('Combo Packs', this)">Combo Packs</button>
+        <button type="button" class="chip active" onclick="setCategoryFilter('All', this)">All</button>
+        <button type="button" class="chip" onclick="setCategoryFilter('Kumari Special', this)">Kumari Special</button>
+        <button type="button" class="chip" onclick="setCategoryFilter('Chips', this)">Chips</button>
+        <button type="button" class="chip" onclick="setCategoryFilter('Mixture', this)">Mixture</button>
       </div>
     </div>
   </div>
@@ -954,7 +959,7 @@
         <p>Freshly made snacks, delivered to your door since 2000. Pure ingredients. Pure love.</p>
       </div>
       <div class="footer-col"><h3>Quick Links</h3><ul class="footer-links"><li><a href="#home" onclick="navigate('home');return false;">Home</a></li><li><a href="#shop" onclick="navigate('shop');return false;">Shop</a></li><li><a href="#about" onclick="navigate('about');return false;">About Us</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact</a></li><li><a href="#myorders" onclick="navigate('myorders');return false;">My Orders</a></li></ul></div>
-      <div class="footer-col"><h3>Categories</h3><ul class="footer-links"><li><a href="#shop" onclick="filterByCategory('Murukku');return false;">Murukku</a></li><li><a href="#shop" onclick="filterByCategory('Mixture');return false;">Mixture</a></li><li><a href="#shop" onclick="filterByCategory('Sweets');return false;">Indian Sweets</a></li><li><a href="#shop" onclick="filterByCategory('Cakes');return false;">Cakes</a></li><li><a href="#shop" onclick="filterByCategory('Cookies');return false;">Cookies</a></li></ul></div>
+      <div class="footer-col"><h3>Categories</h3><ul class="footer-links"><li><a href="/category/kumari-special" onclick="openCategoryPage('kumari-special');return false;">Kumari Special</a></li><li><a href="/category/chips" onclick="openCategoryPage('chips');return false;">Chips</a></li><li><a href="/category/mixture" onclick="openCategoryPage('mixture');return false;">Mixture</a></li><li><a href="#shop" onclick="navigate('shop');return false;">All Snacks</a></li></ul></div>
       <div class="footer-col"><h3>Support</h3><ul class="footer-links"><li><a href="https://wa.me/919080729355" target="_blank" rel="noopener">WhatsApp Support</a></li><li><a href="#contact" onclick="navigate('contact');return false;">Contact Us</a></li><li><a href="#privacy" onclick="navigate('privacy');return false;">Privacy Policy</a></li><li><a href="#shipping" onclick="navigate('shipping');return false;">Shipping Policy</a></li><li><a href="#terms" onclick="navigate('terms');return false;">Terms & Conditions</a></li></ul></div>
     </div>
 
@@ -1180,7 +1185,7 @@
   <div class="modal pwa-sheet">
     <button type="button" class="modal-close" aria-label="Close install prompt" onclick="dismissInstallSheet()">✕</button>
     <div class="pwa-sheet-head">
-      <img src="logo.webp" alt="Swamy Bakery App Icon" width="52" height="52" class="pwa-sheet-icon"/>
+      <img src="/logo.webp" alt="Swamy Bakery App Icon" width="52" height="52" class="pwa-sheet-icon"/>
       <div>
         <h2 id="installSheetTitle" style="text-align:left;font-size:1.25rem;margin-bottom:0.15rem">Get Swamy Bakery App</h2>
         <p style="font-size:0.84rem;color:var(--text2);line-height:1.45">Order snacks faster, track deliveries and receive exclusive offers.</p>
@@ -1238,6 +1243,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script defer src="/app.js?v=7"></script>
+<script defer src="/app.js?v=8"></script>
 </body>
 </html>

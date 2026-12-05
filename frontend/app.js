@@ -146,11 +146,213 @@ const PAGE_SEO = {
   },
 };
 
+const KUMARI_SPECIAL_META = {
+  name: 'Kumari Special',
+  slug: 'kumari-special',
+  displayHeading: 'Kanyakumari Special',
+  eyebrow: 'A TASTE OF OUR HOMELAND',
+  seoTitle: 'Kumari Special Snacks | Swamy Bakery',
+  seoDescription: 'Discover authentic Kanyakumari special snacks, banana chips and traditional favourites from Swamy Bakery.',
+  image: '/assets/hero-kanyakumari.webp',
+};
+
+let _activeCategorySlug = null;
+
+function slugifyCategory(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function getProductCategoryNames(p) {
+  if (!p) return [];
+  const names = [];
+  const seen = new Set();
+  const pushUnique = (val) => {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(clean);
+    }
+  };
+  if (Array.isArray(p.categoryNames)) p.categoryNames.forEach(pushUnique);
+  if (Array.isArray(p.categoryDetails)) p.categoryDetails.forEach(d => pushUnique(d?.name));
+  if (Array.isArray(p.categories) && CATEGORIES.length) {
+    p.categories.forEach(cid => {
+      const cat = CATEGORIES.find(c => c._id && String(c._id) === String(cid));
+      if (cat) pushUnique(cat.name);
+    });
+  }
+  if (p.category) pushUnique(p.category);
+  return names;
+}
+
+function productBelongsToCategory(p, catInput) {
+  if (!p || !catInput) return false;
+  const targetObj = typeof catInput === 'object' ? catInput : findCategoryMeta(catInput);
+  const targetId = targetObj?._id ? String(targetObj._id) : null;
+  const targetName = String(targetObj?.name || (typeof catInput === 'string' ? catInput : '')).trim().toLowerCase();
+  const targetSlug = slugifyCategory(targetObj?.slug || targetName);
+
+  if (targetId && Array.isArray(p.categories) && p.categories.some(cid => String(cid) === targetId)) {
+    return true;
+  }
+  if (Array.isArray(p.categoryDetails) && p.categoryDetails.some(d =>
+    (targetId && String(d?._id) === targetId) ||
+    slugifyCategory(d?.slug || d?.name) === targetSlug
+  )) {
+    return true;
+  }
+  const names = getProductCategoryNames(p);
+  return names.some(n => n.toLowerCase() === targetName || slugifyCategory(n) === targetSlug);
+}
+
+function dedupeProductsById(list) {
+  const seen = new Set();
+  const out = [];
+  for (const p of (list || [])) {
+    const id = String(p._id || p.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(p);
+  }
+  return out;
+}
+
+function findCategoryMeta(slugOrName) {
+  const raw = String(slugOrName || '').trim();
+  if (!raw) return null;
+  const slug = slugifyCategory(raw);
+  const lower = raw.toLowerCase();
+  const found = CATEGORIES.find(c =>
+    (c._id && String(c._id) === raw) ||
+    slugifyCategory(c.slug || c.name) === slug ||
+    String(c.name || '').toLowerCase() === lower
+  );
+  if (found) {
+    const isKumari = slugifyCategory(found.slug || found.name) === 'kumari-special';
+    return {
+      ...found,
+      slug: found.slug || slugifyCategory(found.name),
+      displayHeading: found.displayHeading || (isKumari ? KUMARI_SPECIAL_META.displayHeading : found.name),
+      eyebrow: isKumari ? KUMARI_SPECIAL_META.eyebrow : '',
+      seoTitle: found.seoTitle || (isKumari ? KUMARI_SPECIAL_META.seoTitle : `${found.name} Snacks | Swamy Bakery`),
+      seoDescription: found.seoDescription || (isKumari
+        ? KUMARI_SPECIAL_META.seoDescription
+        : `Order fresh ${found.name} online from Swamy Bakery in Neyyoor & Monday Market, Kanyakumari.`),
+    };
+  }
+  if (slug === 'kumari-special') {
+    return { ...KUMARI_SPECIAL_META };
+  }
+  return {
+    name: raw.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()),
+    slug,
+    displayHeading: raw.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()),
+    eyebrow: '',
+    seoTitle: `${raw} | Swamy Bakery`,
+    seoDescription: `Browse fresh ${raw} snacks from Swamy Bakery, Kanyakumari.`,
+  };
+}
+
+function setMetaTag(selector, attr, value) {
+  const el = document.querySelector(selector);
+  if (el && value) el.setAttribute(attr, value);
+}
+
+function updateSeoForCategory(catMeta, products = []) {
+  if (!catMeta) return;
+  const origin = 'https://swamybakery.in';
+  const slug = catMeta.slug || slugifyCategory(catMeta.name);
+  const isKumari = slug === 'kumari-special';
+  const internalName = catMeta.name || (isKumari ? 'Kumari Special' : slug);
+  const heading = catMeta.displayHeading || (isKumari ? 'Kanyakumari Special' : internalName);
+  const title = catMeta.seoTitle || (isKumari ? KUMARI_SPECIAL_META.seoTitle : `${internalName} Snacks | Swamy Bakery`);
+  const desc = catMeta.seoDescription || (isKumari
+    ? KUMARI_SPECIAL_META.seoDescription
+    : `Discover fresh ${internalName} snacks from Swamy Bakery in Neyyoor & Monday Market, Kanyakumari.`);
+  const canonical = `${origin}/category/${slug}`;
+  const ogImg = catMeta.image
+    ? (catMeta.image.startsWith('http') ? catMeta.image : `${origin}${catMeta.image.startsWith('/') ? '' : '/'}${catMeta.image}`)
+    : (isKumari ? `${origin}/assets/hero-kanyakumari.webp` : `${origin}/logo.png`);
+
+  document.title = title;
+  setMetaTag('meta[name="description"]', 'content', desc);
+  const canonEl = document.getElementById('seoCanonical') || document.querySelector('link[rel="canonical"]');
+  if (canonEl) canonEl.setAttribute('href', canonical);
+  setMetaTag('meta[property="og:title"]', 'content', title);
+  setMetaTag('meta[property="og:description"]', 'content', desc);
+  setMetaTag('meta[property="og:url"]', 'content', canonical);
+  setMetaTag('meta[property="og:image"]', 'content', ogImg);
+  setMetaTag('meta[name="twitter:title"]', 'content', title);
+
+  const existingProdLd = document.getElementById('dynamicProductSchema');
+  if (existingProdLd) existingProdLd.remove();
+
+  const breadcrumbSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+      { '@type': 'ListItem', position: 2, name: 'Shop', item: `${origin}/shop` },
+      { '@type': 'ListItem', position: 3, name: heading, item: canonical },
+    ],
+  };
+  const collectionSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    '@id': `${canonical}#collection`,
+    url: canonical,
+    name: heading,
+    alternateName: internalName,
+    description: desc,
+    isPartOf: { '@id': `${origin}/#website` },
+    mainEntity: {
+      '@type': 'ItemList',
+      name: `${heading} (${internalName})`,
+      numberOfItems: products.length,
+      itemListElement: products.slice(0, 50).map((p, idx) => ({
+        '@type': 'ListItem',
+        position: idx + 1,
+        item: {
+          '@type': 'Product',
+          name: p.name,
+          description: p.description || desc,
+          image: p.image ? (p.image.startsWith('http') ? p.image : `${origin}${p.image.startsWith('/') ? '' : '/'}${p.image}`) : `${origin}/logo.png`,
+          brand: { '@type': 'Brand', name: 'Swamy Bakery' },
+          category: internalName,
+          offers: {
+            '@type': 'Offer',
+            priceCurrency: 'INR',
+            price: getPriceByWeight(p.pricePerKg || p.price || 0, 250),
+            availability: Number(p.stock ?? 10) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+            url: `${origin}/#product-${getProductId(p)}`,
+          },
+        },
+      })),
+    },
+  };
+
+  const existingCatLd = document.getElementById('dynamicCategorySchema');
+  const scriptEl = existingCatLd || document.createElement('script');
+  scriptEl.id = 'dynamicCategorySchema';
+  scriptEl.type = 'application/ld+json';
+  scriptEl.textContent = JSON.stringify([breadcrumbSchema, collectionSchema]);
+  if (!existingCatLd) document.head.appendChild(scriptEl);
+}
+
 function updateSeoForPage(page, product = null) {
   const origin = 'https://swamybakery.in';
   let title = PAGE_SEO[page]?.title || PAGE_SEO.home.title;
   let desc = PAGE_SEO[page]?.desc || PAGE_SEO.home.desc;
   let canonical = origin + (PAGE_SEO[page]?.path || '/');
+
+  const existingCatLd = document.getElementById('dynamicCategorySchema');
+  if (existingCatLd) existingCatLd.remove();
 
   const existingProdLd = document.getElementById('dynamicProductSchema');
   if (product) {
@@ -183,17 +385,25 @@ function updateSeoForPage(page, product = null) {
   }
 
   document.title = title;
-  const metaDesc = document.querySelector('meta[name="description"]');
-  if (metaDesc) metaDesc.setAttribute('content', desc);
+  setMetaTag('meta[name="description"]', 'content', desc);
   const canonEl = document.getElementById('seoCanonical') || document.querySelector('link[rel="canonical"]');
   if (canonEl) canonEl.setAttribute('href', canonical);
+  setMetaTag('meta[property="og:title"]', 'content', title);
+  setMetaTag('meta[property="og:description"]', 'content', desc);
+  setMetaTag('meta[property="og:url"]', 'content', canonical);
+  setMetaTag('meta[property="og:image"]', 'content', `${origin}/logo.png`);
+  setMetaTag('meta[name="twitter:title"]', 'content', title);
 }
 
 function navigate(page, opts = {}) {
   closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
-  // Push a history entry so swipe-back stays inside the app
+  if (page !== 'category') {
+    _activeCategorySlug = null;
+  }
+  // Push a history entry so swipe-back stays inside the app (and cleanly resets /category/:slug path)
   if (!opts.fromPopstate) {
-    history.pushState({ page }, '', '#' + page);
+    const targetUrl = page === 'home' ? '/#home' : '/#' + page;
+    history.pushState({ page }, '', targetUrl);
   }
   _currentPage = page;
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -221,6 +431,44 @@ function navigate(page, opts = {}) {
   if (typeof trackInstallEngagement === 'function') trackInstallEngagement(page);
 }
 
+function openCategoryPage(slugOrName, opts = {}) {
+  closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
+  const catMeta = findCategoryMeta(slugOrName);
+  const slug = catMeta?.slug || slugifyCategory(slugOrName);
+  if (!slug) {
+    navigate('shop', opts);
+    return;
+  }
+  _activeCategorySlug = slug;
+  _pendingCategoryFilter = catMeta?.name || slug;
+
+  if (!opts.fromPopstate) {
+    const cleanUrl = `/category/${slug}`;
+    if (opts.replace) {
+      history.replaceState({ page: 'category', categorySlug: slug }, '', cleanUrl);
+    } else {
+      history.pushState({ page: 'category', categorySlug: slug }, '', cleanUrl);
+    }
+  }
+
+  _currentPage = 'shop';
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  const shopEl = document.getElementById('page-shop');
+  if (shopEl) shopEl.classList.add('active');
+  document.querySelectorAll('.nav-links a').forEach(a => a.classList.remove('active'));
+  const navShop = document.getElementById('nav-shop');
+  if (navShop) navShop.classList.add('active');
+  document.querySelectorAll('.mbn-item').forEach(b => b.classList.remove('active'));
+  const mbnShop = document.getElementById('mbn-shop');
+  if (mbnShop) mbnShop.classList.add('active');
+  window.scrollTo(0, 0);
+
+  renderShop({ categorySlug: slug });
+  updateCartBadge();
+  updateWishlistBadge();
+  if (typeof trackInstallEngagement === 'function') trackInstallEngagement('shop');
+}
+
 function navigateToCategories() {
   navigate('home');
   setTimeout(() => {
@@ -244,6 +492,15 @@ let _lastBackPress = 0;
 
 window.addEventListener('popstate', function(e) {
   const state = e.state;
+  const catPathMatch = String(window.location.pathname || '').match(/^\/category\/([^/?#]+)/i);
+  if (state && state.page === 'category' && state.categorySlug) {
+    openCategoryPage(state.categorySlug, { fromPopstate: true });
+    return;
+  }
+  if (catPathMatch && catPathMatch[1]) {
+    openCategoryPage(decodeURIComponent(catPathMatch[1]), { fromPopstate: true });
+    return;
+  }
   if (state && state.page) {
     // Navigate to the page encoded in the history state (no new push)
     navigate(state.page, { fromPopstate: true });
@@ -260,7 +517,7 @@ window.addEventListener('popstate', function(e) {
     }
     _lastBackPress = now;
     // Push a sentinel so we don't exit immediately
-    history.pushState({ page: 'home' }, '', '#home');
+    history.pushState({ page: 'home' }, '', '/#home');
     navigate('home', { fromPopstate: true });
     showToast('Press back again to exit');
   }
@@ -311,19 +568,22 @@ function renderHomeCategories() {
     catEl.innerHTML = '<p style="color:var(--text2);padding:1rem 0">Categories will appear here shortly.</p>';
     return;
   }
-  catEl.innerHTML = CATEGORIES.map(c =>
-    `<div class="category-card" onclick="filterByCategory('${safeSanitize(c.name)}')">
+  catEl.innerHTML = CATEGORIES.map(c => {
+    const slug = c.slug || slugifyCategory(c.name);
+    const safeName = safeSanitize(c.name);
+    return `<a href="/category/${encodeURIComponent(slug)}" class="category-card" style="text-decoration:none;color:inherit" onclick="openCategoryPage('${safeSanitize(slug).replace(/'/g, "\\'")}'); return false;">
       ${c.image
-        ? `<img src="${c.image}" alt="${safeSanitize(c.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>
+        ? `<img src="${c.image}" alt="${safeName} — Swamy Bakery" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"/>
            <div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;font-size:3rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
         : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:3.5rem;background:var(--cream2);color:var(--brown)"><i class="ph ph-package"></i></div>`
       }
       <div class="category-overlay">
-        <div class="cat-name">${safeSanitize(c.name)}</div>
+        <div class="cat-name">${safeName}</div>
         <div class="cat-count">${c.count} item${c.count !== 1 ? 's' : ''}</div>
         <div class="cat-arrow">›</div>
       </div>
-    </div>`).join('');
+    </a>`;
+  }).join('');
 }
 
 function renderRecentlyViewed() {
@@ -377,20 +637,28 @@ async function initHome() {
 
     if (catRes.status === 'fulfilled' && catRes.value?.categories?.length) {
       CATEGORIES = catRes.value.categories.map(c => ({
+        _id: c._id,
         name: c.name,
+        slug: c.slug || slugifyCategory(c.name),
+        displayHeading: c.displayHeading || '',
+        seoTitle: c.seoTitle || '',
+        seoDescription: c.seoDescription || '',
         image: c.image || '',
         emoji: c.emoji || '<i class="ph ph-package"></i>',
-        count: prods.filter(p => (p.category || '').toLowerCase() === (c.name || '').toLowerCase()).length,
+        count: typeof c.productCount === 'number'
+          ? c.productCount
+          : prods.filter(p => productBelongsToCategory(p, c)).length,
       }));
     } else {
-      const uniqueCats = [...new Set(prods.map(p => p.category).filter(Boolean))];
+      const uniqueCats = [...new Set(prods.flatMap(p => getProductCategoryNames(p)).filter(Boolean))];
       CATEGORIES = uniqueCats.map(name => {
-        const sample = prods.find(p => p.category === name);
+        const sample = prods.find(p => productBelongsToCategory(p, name));
         return {
           name,
+          slug: slugifyCategory(name),
           image: sample?.image || '',
           emoji: '<i class="ph ph-package"></i>',
-          count: prods.filter(p => p.category === name).length,
+          count: prods.filter(p => productBelongsToCategory(p, name)).length,
         };
       });
     }
@@ -583,63 +851,133 @@ function renderProductGrid(elId, list) {
 }
 
 // ============================================================
-// SHOP
+// SHOP & CATEGORY PAGES
 // ============================================================
 let _pendingCategoryFilter = null;
 
-async function renderShop() {
+function updateShopHeaderForCategory(catMeta = null) {
+  const bcEl = document.getElementById('shopBreadcrumbs');
+  const eyebrowEl = document.getElementById('shopHeroEyebrow');
+  const titleEl = document.getElementById('shopHeroTitle');
+  const descEl = document.getElementById('shopHeroDesc');
+
+  if (catMeta) {
+    const slug = catMeta.slug || slugifyCategory(catMeta.name);
+    const isKumari = slug === 'kumari-special';
+    const heading = catMeta.displayHeading || (isKumari ? 'Kanyakumari Special' : catMeta.name);
+    const desc = catMeta.seoDescription || (isKumari
+      ? KUMARI_SPECIAL_META.seoDescription
+      : `Explore authentic ${catMeta.name} prepared fresh daily at Swamy Bakery.`);
+
+    if (bcEl) {
+      bcEl.style.display = 'flex';
+      bcEl.innerHTML = `<a href="/" onclick="navigate('home');return false;">Home</a><span>/</span><a href="/#shop" onclick="navigate('shop');return false;">Shop</a><span>/</span><span aria-current="page">${safeSanitize(heading)}</span>`;
+    }
+    if (eyebrowEl) {
+      if (isKumari) {
+        eyebrowEl.textContent = 'A TASTE OF OUR HOMELAND · KUMARI SPECIAL';
+        eyebrowEl.style.display = 'inline-block';
+      } else {
+        eyebrowEl.style.display = 'none';
+      }
+    }
+    if (titleEl) titleEl.textContent = heading;
+    if (descEl) descEl.textContent = desc;
+  } else {
+    if (bcEl) bcEl.style.display = 'none';
+    if (eyebrowEl) eyebrowEl.style.display = 'none';
+    if (titleEl) titleEl.textContent = 'Our Snack Shop';
+    if (descEl) descEl.textContent = 'Freshly made snacks — delivered to your doorstep';
+  }
+}
+
+async function renderShop(opts = {}) {
   renderProductSkeletons('shopProducts', 6);
   const countEl = document.getElementById('shopCount');
   if (countEl) countEl.textContent = 'Loading snacks...';
 
+  const targetSlugOrName = opts.categorySlug || _activeCategorySlug || _pendingCategoryFilter || null;
+  if (targetSlugOrName) {
+    updateShopHeaderForCategory(findCategoryMeta(targetSlugOrName));
+  } else {
+    updateShopHeaderForCategory(null);
+  }
+
   const [catRes, prodRes] = await Promise.allSettled([
     apiFetch('/categories'),
-    apiFetch('/products'),
+    apiFetch('/products?limit=200'),
   ]);
 
   if (catRes.status === 'fulfilled' && catRes.value?.categories?.length) {
     CATEGORIES = catRes.value.categories.map(c => ({
-      name: c.name, image: c.image || '', emoji: c.emoji || '<i class="ph ph-package"></i>', count: 0
+      _id: c._id,
+      name: c.name,
+      slug: c.slug || slugifyCategory(c.name),
+      displayHeading: c.displayHeading || '',
+      seoTitle: c.seoTitle || '',
+      seoDescription: c.seoDescription || '',
+      image: c.image || '',
+      emoji: c.emoji || '<i class="ph ph-package"></i>',
+      count: typeof c.productCount === 'number' ? c.productCount : 0,
     }));
   }
 
   if (prodRes.status === 'fulfilled' && prodRes.value?.success) {
     const data = prodRes.value;
-    allProducts = data.products || [];
+    allProducts = dedupeProductsById(data.products || []);
     if (!CATEGORIES.length && allProducts.length) {
-      CATEGORIES = [...new Set(allProducts.map(p => p.category).filter(Boolean))].map(name => ({ name, image: '', count: 0 }));
+      CATEGORIES = [...new Set(allProducts.flatMap(p => getProductCategoryNames(p)).filter(Boolean))]
+        .map(name => ({ name, slug: slugifyCategory(name), image: '', count: 0 }));
     }
+
+    const activeCatMeta = targetSlugOrName ? findCategoryMeta(targetSlugOrName) : null;
+    const activeCatName = activeCatMeta ? activeCatMeta.name : 'All';
+
     const chipsEl = document.getElementById('shopCategoryChips');
     if (chipsEl) {
-      const activeCat = _pendingCategoryFilter || 'All';
       const catNames = ['All', ...CATEGORIES.map(c => c.name)];
-      chipsEl.innerHTML = catNames.map(name =>
-        `<button class="chip ${activeCat.toLowerCase() === name.toLowerCase() ? 'active' : ''}" onclick="setCategoryFilter('${safeSanitize(name)}', this)">${safeSanitize(name)}</button>`
-      ).join('');
+      chipsEl.innerHTML = catNames.map(name => {
+        const isActive = activeCatName.toLowerCase() === name.toLowerCase();
+        return `<button type="button" class="chip ${isActive ? 'active' : ''}" onclick="setCategoryFilter('${safeSanitize(name).replace(/'/g, "\\'")}', this)">${safeSanitize(name)}</button>`;
+      }).join('');
     }
     const catFiltersEl = document.getElementById('categoryFilters');
     if (catFiltersEl) {
-      catFiltersEl.innerHTML = CATEGORIES.map(c =>
-        `<div class="filter-option">
-          <input type="checkbox" id="cat_${c.name}" ${(!_pendingCategoryFilter || _pendingCategoryFilter === c.name) ? 'checked' : ''} onchange="applyFilters()"/>
-          <label for="cat_${c.name}">${c.name}</label>
-        </div>`).join('');
+      catFiltersEl.innerHTML = CATEGORIES.map((c, idx) => {
+        const isChecked = !activeCatMeta || slugifyCategory(c.slug || c.name) === slugifyCategory(activeCatMeta.slug || activeCatMeta.name);
+        return `<div class="filter-option">
+          <input type="checkbox" id="cat_${idx}" data-cat-name="${safeSanitize(c.name)}" data-cat-slug="${safeSanitize(c.slug || slugifyCategory(c.name))}" ${isChecked ? 'checked' : ''} onchange="applyFilters()"/>
+          <label for="cat_${idx}">${safeSanitize(c.name)}</label>
+        </div>`;
+      }).join('');
     }
 
-    if (_pendingCategoryFilter) {
-      const target = _pendingCategoryFilter.toLowerCase();
-      shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
+    if (activeCatMeta) {
+      _activeCategorySlug = activeCatMeta.slug || slugifyCategory(activeCatMeta.name);
       _pendingCategoryFilter = null;
+      shopProductsFiltered = dedupeProductsById(
+        allProducts.filter(p => productBelongsToCategory(p, activeCatMeta) && p.price <= maxPrice)
+      );
+      updateShopHeaderForCategory(activeCatMeta);
+      updateSeoForCategory(activeCatMeta, shopProductsFiltered);
     } else if (_pendingSearchQuery !== null) {
       const q = _pendingSearchQuery.toLowerCase();
       const shopSearch = document.querySelector('#page-shop input[type="search"], #page-shop input[placeholder*="Search"]');
       if (shopSearch) shopSearch.value = _pendingSearchQuery;
-      shopProductsFiltered = q
-        ? allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))
-        : [...allProducts];
+      shopProductsFiltered = dedupeProductsById(q
+        ? allProducts.filter(p =>
+            (p.name || '').toLowerCase().includes(q) ||
+            getProductCategoryNames(p).some(cn => cn.toLowerCase().includes(q)) ||
+            (p.description || '').toLowerCase().includes(q)
+          )
+        : [...allProducts]);
       _pendingSearchQuery = null;
+      updateShopHeaderForCategory(null);
+      updateSeoForPage('shop');
     } else {
       shopProductsFiltered = [...allProducts];
+      updateShopHeaderForCategory(null);
+      updateSeoForPage('shop');
     }
     renderShopGrid();
   } else {
@@ -650,14 +988,21 @@ async function renderShop() {
 }
 
 function renderShopGrid() {
-  renderProductGrid('shopProducts', shopProductsFiltered);
+  const uniqueList = dedupeProductsById(shopProductsFiltered);
+  renderProductGrid('shopProducts', uniqueList);
   const countEl = document.getElementById('shopCount');
-  if (countEl) countEl.textContent = `Showing ${shopProductsFiltered.length} snack${shopProductsFiltered.length !== 1 ? 's' : ''}`;
+  if (countEl) countEl.textContent = `Showing ${uniqueList.length} snack${uniqueList.length !== 1 ? 's' : ''}`;
 }
 
 function applyFilters() {
-  const checkedCats = [...document.querySelectorAll('[id^="cat_"]:checked')].map(el => el.id.replace('cat_','').toLowerCase());
-  shopProductsFiltered = allProducts.filter(p => checkedCats.includes((p.category || '').toLowerCase()) && p.price <= maxPrice);
+  const checkedBoxes = [...document.querySelectorAll('#categoryFilters input[type="checkbox"]:checked')];
+  const checkedCats = checkedBoxes.map(el => el.dataset.catSlug || el.dataset.catName || '').filter(Boolean);
+  shopProductsFiltered = dedupeProductsById(
+    allProducts.filter(p =>
+      checkedCats.some(cat => productBelongsToCategory(p, cat)) &&
+      p.price <= maxPrice
+    )
+  );
   renderShopGrid();
 }
 
@@ -679,35 +1024,53 @@ function sortProducts() {
 function toggleFilters() { document.getElementById('shopFilters').classList.toggle('open'); }
 
 function setCategoryFilter(cat, btnElement) {
-  // Update UI active state
   document.querySelectorAll('#shopCategoryChips .chip').forEach(el => el.classList.remove('active'));
   if (btnElement) btnElement.classList.add('active');
 
   if (cat === 'All') {
-    shopProductsFiltered = allProducts.filter(p => p.price <= maxPrice);
+    _activeCategorySlug = null;
+    history.pushState({ page: 'shop' }, '', '/#shop');
+    updateShopHeaderForCategory(null);
+    updateSeoForPage('shop');
+    document.querySelectorAll('#categoryFilters input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+    shopProductsFiltered = dedupeProductsById(allProducts.filter(p => p.price <= maxPrice));
   } else {
-    const target = cat.toLowerCase();
-    shopProductsFiltered = allProducts.filter(p => (p.category || '').toLowerCase() === target && p.price <= maxPrice);
+    const catMeta = findCategoryMeta(cat);
+    const slug = catMeta?.slug || slugifyCategory(cat);
+    _activeCategorySlug = slug;
+    history.pushState({ page: 'category', categorySlug: slug }, '', `/category/${slug}`);
+    updateShopHeaderForCategory(catMeta);
+    document.querySelectorAll('#categoryFilters input[type="checkbox"]').forEach(cb => {
+      cb.checked = (cb.dataset.catSlug || slugifyCategory(cb.dataset.catName)) === slug;
+    });
+    shopProductsFiltered = dedupeProductsById(
+      allProducts.filter(p => productBelongsToCategory(p, catMeta) && p.price <= maxPrice)
+    );
+    updateSeoForCategory(catMeta, shopProductsFiltered);
   }
   renderShopGrid();
 }
+
 function searchProducts(query) {
   const q = (query || '').toLowerCase().trim();
+  const baseList = _activeCategorySlug
+    ? allProducts.filter(p => productBelongsToCategory(p, _activeCategorySlug))
+    : allProducts;
   if (!q) {
-    shopProductsFiltered = [...allProducts];
+    shopProductsFiltered = dedupeProductsById(baseList.filter(p => p.price <= maxPrice));
   } else {
-    shopProductsFiltered = allProducts.filter(p =>
-      p.name.toLowerCase().includes(q) ||
-      (p.category || '').toLowerCase().includes(q) ||
-      (p.description || '').toLowerCase().includes(q)
-    );
+    shopProductsFiltered = dedupeProductsById(baseList.filter(p =>
+      (p.name || '').toLowerCase().includes(q) ||
+      getProductCategoryNames(p).some(cn => cn.toLowerCase().includes(q)) ||
+      (p.description || '').toLowerCase().includes(q) ||
+      (Array.isArray(p.tags) && p.tags.some(t => String(t).toLowerCase().includes(q)))
+    ));
   }
   renderShopGrid();
 }
 
 function filterByCategory(cat) {
-  _pendingCategoryFilter = cat;
-  navigate('shop');
+  openCategoryPage(cat);
 }
 
 // ============================================================
@@ -739,7 +1102,7 @@ async function openProduct(pid, opts = {}) {
   localStorage.setItem('swamy_recent', JSON.stringify(recent));
 
   if (!opts.fromPopstate) {
-    history.pushState({ page: 'product', pid: String(pid) }, '', '#product-' + pid);
+    history.pushState({ page: 'product', pid: String(pid) }, '', '/#product-' + pid);
   }
   _currentPage = 'product';
   document.querySelectorAll('.page').forEach(pg => pg.classList.remove('active'));
@@ -748,9 +1111,15 @@ async function openProduct(pid, opts = {}) {
   window.scrollTo(0, 0);
   updateCartBadge();
 
-  // Populate Breadcrumbs
+  // Populate Breadcrumbs (with clickable category link)
+  const pdpCats = getProductCategoryNames(p);
+  const primaryCat = pdpCats[0] || p.category || '';
+  const primaryCatSlug = primaryCat ? slugifyCategory(primaryCat) : '';
   document.getElementById('pdpBreadcrumbs').innerHTML =
-    `<a onclick="navigate('home')">Home</a> <span style="margin:0 5px">/</span> <a onclick="navigate('shop')">Shop</a> <span style="margin:0 5px">/</span> ${p.name}`;
+    `<a href="/" onclick="navigate('home');return false;">Home</a> <span style="margin:0 5px">/</span> ` +
+    `<a href="/#shop" onclick="navigate('shop');return false;">Shop</a>` +
+    (primaryCat ? ` <span style="margin:0 5px">/</span> <a href="/category/${encodeURIComponent(primaryCatSlug)}" onclick="openCategoryPage('${safeSanitize(primaryCatSlug).replace(/'/g, "\\'")}');return false;">${safeSanitize(primaryCat)}</a>` : '') +
+    ` <span style="margin:0 5px">/</span> ${safeSanitize(p.name)}`;
 
   // Image
   const mainImg = document.getElementById('pdpMainImg');
@@ -1999,7 +2368,7 @@ function renderAccount() {
       </button>
 
       <button type="button" class="account-menu-card" data-account-action="install">
-        <div class="account-menu-icon"><img src="logo.webp" alt="" width="24" height="24" style="border-radius:6px"/></div>
+        <div class="account-menu-icon"><img src="/logo.webp" alt="" width="24" height="24" style="border-radius:6px"/></div>
         <div class="account-menu-text">
           <div class="account-menu-title">${isAppInstalled() ? 'App Installed' : 'Install Swamy Bakery App'}</div>
           <div class="account-menu-sub">${isAppInstalled() ? 'Open notification settings' : 'Faster ordering & live alerts'}</div>
@@ -2651,13 +3020,21 @@ const PATHNAME_TO_ROUTE = {
 };
 
 function applyHashRoute(hashStr, isBoot = false) {
+  // Check clean SEO category path first (e.g. /category/kumari-special)
+  const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
+  const catMatch = cleanPath.match(/^\/category\/([^/?#]+)$/i);
+  if (catMatch && catMatch[1] && (!hashStr || isBoot)) {
+    const slug = decodeURIComponent(catMatch[1]);
+    openCategoryPage(slug, { replace: isBoot, fromPopstate: !isBoot });
+    return;
+  }
+
   let hash = String(hashStr || '').replace(/^#/, '');
   if (!hash && isBoot) {
-    const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
     if (PATHNAME_TO_ROUTE[cleanPath]) hash = PATHNAME_TO_ROUTE[cleanPath];
   }
   if (!hash || hash === 'home') {
-    if (isBoot) history.replaceState({ page: 'home' }, '', '#home');
+    if (isBoot) history.replaceState({ page: 'home' }, '', '/#home');
     else if (_currentPage !== 'home') navigate('home', { fromPopstate: true });
     updateSeoForPage('home');
     return;
@@ -2668,7 +3045,7 @@ function applyHashRoute(hashStr, isBoot = false) {
     return;
   }
   if (VALID_ROUTES.includes(hash)) {
-    if (isBoot) history.replaceState({ page: 'home' }, '', '#home');
+    if (isBoot) history.replaceState({ page: 'home' }, '', '/#home');
     navigate(hash, { fromPopstate: !isBoot });
   }
 }
@@ -2693,10 +3070,11 @@ function initHeroCarousel() {
   showHeroSlide(0);
   startHeroCarousel();
 
-  // Swipe support
+  // Swipe & keyboard support (bound once)
   let startX = 0;
   const carousel = document.getElementById('heroCarousel');
-  if (carousel) {
+  if (carousel && carousel.dataset.carouselBound !== 'true') {
+    carousel.dataset.carouselBound = 'true';
     carousel.addEventListener('touchstart', e => startX = e.changedTouches[0].screenX, {passive: true});
     carousel.addEventListener('touchend', e => {
       let endX = e.changedTouches[0].screenX;
@@ -2704,6 +3082,17 @@ function initHeroCarousel() {
       if (endX - startX > 50) moveSlide(-1); // Swipe right
       startHeroCarousel(); // Reset timer on interaction
     }, {passive: true});
+    carousel.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        moveSlide(1);
+        startHeroCarousel();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        moveSlide(-1);
+        startHeroCarousel();
+      }
+    });
   }
 }
 
@@ -2721,6 +3110,7 @@ function moveSlide(step) {
 function currentSlide(n) {
   heroSlideIndex = n;
   showHeroSlide(heroSlideIndex);
+  startHeroCarousel();
 }
 
 function showHeroSlide(n) {
@@ -2733,10 +3123,16 @@ function showHeroSlide(n) {
     heroSlidesContainer.style.transform = `translateX(-${n * 25}%)`;
   }
   
-  slides.forEach(s => s.classList.remove('active'));
-  dots.forEach(d => d.classList.remove('active'));
+  slides.forEach((s, idx) => {
+    s.classList.remove('active');
+    s.setAttribute('aria-hidden', idx === n ? 'false' : 'true');
+  });
+  dots.forEach((d, idx) => {
+    d.classList.remove('active');
+    d.setAttribute('aria-selected', idx === n ? 'true' : 'false');
+  });
   slides[n].classList.add('active');
-  if(dots[n]) dots[n].classList.add('active');
+  if (dots[n]) dots[n].classList.add('active');
 }
 
 // ============================================================
@@ -3786,12 +4182,15 @@ function renderSmartSearchDropdown(rawQuery) {
     return;
   }
 
-  const matchedCats = CATEGORIES.filter(c => (c.name || '').toLowerCase().includes(q)).slice(0, 3);
-  const matchedProds = allProducts.filter(p =>
+  const matchedCats = CATEGORIES.filter(c =>
+    (c.name || '').toLowerCase().includes(q) ||
+    (c.displayHeading || '').toLowerCase().includes(q)
+  ).slice(0, 3);
+  const matchedProds = dedupeProductsById(allProducts.filter(p =>
     (p.name || '').toLowerCase().includes(q) ||
-    (p.category || '').toLowerCase().includes(q) ||
+    getProductCategoryNames(p).some(cn => cn.toLowerCase().includes(q)) ||
     (p.description || '').toLowerCase().includes(q)
-  ).slice(0, 5);
+  )).slice(0, 5);
 
   dd.classList.add('open');
   if (!matchedCats.length && !matchedProds.length) {

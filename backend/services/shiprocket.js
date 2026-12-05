@@ -7,6 +7,14 @@ let _srToken = null;
 let _srTokenExpiry = null;
 let _loginInProgress = null;
 let _cachedPickupLocation = null;
+let _testShiprocketSyncHandler = null;
+
+/**
+ * Dependency-injection override for automated tests so tests NEVER call the real Shiprocket API.
+ */
+function setShiprocketSyncForTest(fn) {
+  _testShiprocketSyncHandler = typeof fn === 'function' ? fn : null;
+}
 
 function cleanPhone(phone) {
   return String(phone || '').replace(/\D/g, '').slice(-10);
@@ -21,6 +29,9 @@ function clearSRToken() {
  * Obtain and cache Shiprocket API bearer token (23h TTL, deduplicated concurrent logins).
  */
 async function getSRToken(forceRefresh = false) {
+  if (process.env.NODE_ENV === 'test') {
+    throw new Error('Real Shiprocket API authentication is disabled in NODE_ENV=test');
+  }
   if (!forceRefresh && _srToken && _srTokenExpiry && Date.now() < _srTokenExpiry) {
     return _srToken;
   }
@@ -182,9 +193,61 @@ async function syncOrderToShiprocket(orderId, { force = false } = {}) {
     return { synced: false, skipped: true, reason: order.shiprocketError, order };
   }
 
+  // Strictly require verified paid status for online orders
+  if (order.payment?.method !== 'cod' && order.payment?.status !== 'paid') {
+    order.shiprocketSyncStatus = 'skipped';
+    order.shiprocketError = `Unpaid order (payment status: "${order.payment?.status || 'unknown'}") is not eligible for Shiprocket`;
+    order.shiprocketLastSyncAt = new Date();
+    await order.save();
+    return { synced: false, skipped: true, reason: order.shiprocketError, order };
+  }
+
+  // Never allow Razorpay test-mode orders to synchronize with live production Shiprocket
+  if (String(order.payment?.mode || '').toLowerCase() === 'test' && process.env.ALLOW_TEST_SHIPROCKET_SYNC !== 'true') {
+    order.shiprocketSyncStatus = 'skipped';
+    order.shiprocketError = 'Test-mode payment order is blocked from production Shiprocket synchronization';
+    order.shiprocketLastSyncAt = new Date();
+    await order.save();
+    return { synced: false, skipped: true, testBlocked: true, reason: order.shiprocketError, order };
+  }
+
   // Duplicate prevention
   if (!force && (order.shiprocketOrderId || order.shiprocketShipmentId)) {
     return { synced: true, duplicate: true, order };
+  }
+
+  // Automated test override (dependency injection) — validates payload without calling real Shiprocket API
+  if (_testShiprocketSyncHandler) {
+    try {
+      const payload = buildShiprocketPayload(order, process.env.SHIPROCKET_PICKUP_LOCATION || 'TestPickup');
+      const mockData = await _testShiprocketSyncHandler(order, payload);
+      order.shiprocketOrderId = mockData?.order_id ? String(mockData.order_id) : null;
+      order.shiprocketShipmentId = mockData?.shipment_id ? String(mockData.shipment_id) : null;
+      order.awbCode = mockData?.awb_code || order.awbCode || null;
+      order.courierName = mockData?.courier_name || order.courierName || null;
+      order.shiprocketStatus = mockData?.status || 'Order Created';
+      order.shiprocketSyncStatus = 'synced';
+      order.shiprocketLastSyncAt = new Date();
+      order.shiprocketError = null;
+      await order.save();
+      return { synced: true, mocked: true, order, data: mockData };
+    } catch (err) {
+      const detail = err?.response?.data?.message || err?.message || 'Mock Shiprocket sync failed';
+      order.shiprocketSyncStatus = 'failed';
+      order.shiprocketLastSyncAt = new Date();
+      order.shiprocketError = String(detail).slice(0, 500);
+      await order.save();
+      return { synced: false, mocked: true, error: order.shiprocketError, order };
+    }
+  }
+
+  // Defense-in-depth: never call live Shiprocket API under NODE_ENV=test
+  if (process.env.NODE_ENV === 'test') {
+    order.shiprocketSyncStatus = 'skipped';
+    order.shiprocketError = 'Real Shiprocket API calls are disabled in test environment';
+    order.shiprocketLastSyncAt = new Date();
+    await order.save();
+    return { synced: false, skipped: true, reason: order.shiprocketError, order };
   }
 
   try {
@@ -332,6 +395,7 @@ async function checkPincodeServiceability(pincode, weight = 0.5) {
 
 module.exports = {
   SHIPROCKET_BASE,
+  setShiprocketSyncForTest,
   cleanPhone,
   clearSRToken,
   getSRToken,
