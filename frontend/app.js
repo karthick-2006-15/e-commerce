@@ -1823,14 +1823,95 @@ function renderOrderSuccess(order) {
 // ACCOUNT PAGE
 // ============================================================
 let _accountSection = null;
+let _accountHighlightTimer = null;
+
+const ACCOUNT_SECTION_IDS = {
+  profile: 'account-section-profile',
+  addresses: 'account-section-addresses',
+  notifications: 'notifPrefsPanel',
+  support: 'account-section-support',
+  privacy: 'privacySecurityPanel',
+};
+
+function scrollToAccountSection(sec) {
+  const targetId = ACCOUNT_SECTION_IDS[sec];
+  if (!targetId) return;
+  const runScroll = () => {
+    const panel = document.getElementById(targetId);
+    if (!panel) return;
+    const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    panel.scrollIntoView({
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
+    if (typeof panel.focus === 'function') {
+      try {
+        panel.focus({ preventScroll: true });
+      } catch {
+        panel.focus();
+      }
+    }
+    panel.classList.remove('account-panel-highlight');
+    void panel.offsetWidth; // restart CSS highlight animation cleanly on repeated taps
+    panel.classList.add('account-panel-highlight');
+    if (_accountHighlightTimer) clearTimeout(_accountHighlightTimer);
+    _accountHighlightTimer = setTimeout(() => {
+      panel.classList.remove('account-panel-highlight');
+      _accountHighlightTimer = null;
+    }, 1450);
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(runScroll));
+  } else {
+    setTimeout(runScroll, 0);
+  }
+}
+
+function openAccountSection(sec) {
+  if (!ACCOUNT_SECTION_IDS[sec]) return;
+  const changed = _accountSection !== sec;
+  _accountSection = sec;
+  if (changed) {
+    renderAccount();
+  }
+  scrollToAccountSection(sec);
+}
+
 function toggleAccountSection(sec) {
-  _accountSection = _accountSection === sec ? null : sec;
-  renderAccount();
+  openAccountSection(sec);
+}
+
+function bindAccountMenuEvents(el) {
+  if (!el || el.dataset.accountEventsBound === 'true') return;
+  el.dataset.accountEventsBound = 'true';
+  el.addEventListener('click', (e) => {
+    const card = e.target.closest('.account-menu-card');
+    if (!card || !el.contains(card)) return;
+    const section = card.dataset.accountSection;
+    if (section) {
+      openAccountSection(section);
+      return;
+    }
+    const route = card.dataset.accountRoute;
+    if (route) {
+      navigate(route);
+      return;
+    }
+    const action = card.dataset.accountAction;
+    if (action === 'install') {
+      handleInstallMenuClick();
+    } else if (action === 'logout') {
+      handleLoginClick();
+    } else if (action === 'login') {
+      openLogin();
+    }
+  });
 }
 
 function renderAccount() {
   const el = document.getElementById('accountContent');
   if (!el) return;
+  bindAccountMenuEvents(el);
   const savedAddrs = getSavedAddresses();
   const initials = authUser?.name
     ? authUser.name.split(' ').map(s => s[0]).join('').slice(0, 2).toUpperCase()
@@ -1849,12 +1930,12 @@ function renderAccount() {
             <div style="font-size:0.82rem;color:var(--text2)">Sign in to sync orders &amp; faster checkout</div>
           `}
         </div>
-        ${!authUser ? `<button class="btn-primary btn-sm" onclick="openLogin()">Login</button>` : ''}
+        ${!authUser ? `<button type="button" class="btn-primary btn-sm" onclick="openLogin()">Login</button>` : ''}
       </div>
     </div>
 
     <div class="account-menu-grid">
-      <button type="button" class="account-menu-card" onclick="toggleAccountSection('profile')">
+      <button type="button" class="account-menu-card${_accountSection === 'profile' ? ' active' : ''}" data-account-section="profile" aria-controls="account-section-profile" aria-expanded="${_accountSection === 'profile'}">
         <div class="account-menu-icon"><i class="ph ph-user-circle"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">My Profile</div>
@@ -1863,7 +1944,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="navigate('myorders')">
+      <button type="button" class="account-menu-card" data-account-route="myorders">
         <div class="account-menu-icon"><i class="ph ph-package"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">My Orders</div>
@@ -1872,7 +1953,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="toggleAccountSection('addresses')">
+      <button type="button" class="account-menu-card${_accountSection === 'addresses' ? ' active' : ''}" data-account-section="addresses" aria-controls="account-section-addresses" aria-expanded="${_accountSection === 'addresses'}">
         <div class="account-menu-icon"><i class="ph ph-map-pin"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Saved Addresses</div>
@@ -1881,7 +1962,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="navigate('wishlist')">
+      <button type="button" class="account-menu-card" data-account-route="wishlist">
         <div class="account-menu-icon"><i class="ph ph-heart"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Wishlist</div>
@@ -1890,7 +1971,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="toggleAccountSection('notifications')">
+      <button type="button" class="account-menu-card${_accountSection === 'notifications' ? ' active' : ''}" data-account-section="notifications" aria-controls="notifPrefsPanel" aria-expanded="${_accountSection === 'notifications'}">
         <div class="account-menu-icon"><i class="ph ph-bell-ringing"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Notification Preferences</div>
@@ -1899,7 +1980,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="toggleAccountSection('support')">
+      <button type="button" class="account-menu-card${_accountSection === 'support' ? ' active' : ''}" data-account-section="support" aria-controls="account-section-support" aria-expanded="${_accountSection === 'support'}">
         <div class="account-menu-icon"><i class="ph ph-headset"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Help &amp; Support</div>
@@ -1908,7 +1989,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="toggleAccountSection('privacy')">
+      <button type="button" class="account-menu-card${_accountSection === 'privacy' ? ' active' : ''}" data-account-section="privacy" aria-controls="privacySecurityPanel" aria-expanded="${_accountSection === 'privacy'}">
         <div class="account-menu-icon"><i class="ph ph-shield-check"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Privacy &amp; Security</div>
@@ -1917,7 +1998,7 @@ function renderAccount() {
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
 
-      <button type="button" class="account-menu-card" onclick="handleInstallMenuClick()">
+      <button type="button" class="account-menu-card" data-account-action="install">
         <div class="account-menu-icon"><img src="logo.webp" alt="" width="24" height="24" style="border-radius:6px"/></div>
         <div class="account-menu-text">
           <div class="account-menu-title">${isAppInstalled() ? 'App Installed' : 'Install Swamy Bakery App'}</div>
@@ -1927,7 +2008,7 @@ function renderAccount() {
       </button>
 
       ${authUser ? `
-      <button type="button" class="account-menu-card danger" onclick="handleLoginClick()">
+      <button type="button" class="account-menu-card danger" data-account-action="logout">
         <div class="account-menu-icon"><i class="ph ph-sign-out"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Logout</div>
@@ -1935,7 +2016,7 @@ function renderAccount() {
         </div>
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>` : `
-      <button type="button" class="account-menu-card" onclick="openLogin()">
+      <button type="button" class="account-menu-card" data-account-action="login">
         <div class="account-menu-icon"><i class="ph ph-sign-in"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">Login / Sign Up</div>
@@ -1946,18 +2027,18 @@ function renderAccount() {
     </div>
 
     ${_accountSection === 'profile' ? `
-      <div class="account-panel">
+      <div class="account-panel" id="account-section-profile" role="region" aria-label="Profile Details" tabindex="-1">
         <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.6rem">Profile Details</h3>
         ${authUser ? `
           <p style="font-size:0.88rem;color:var(--text2);line-height:1.8">
             <strong>Name:</strong> ${safeSanitize(authUser.name)}<br>
             <strong>Email:</strong> ${safeSanitize(authUser.email)}<br>
             <strong>Phone:</strong> ${safeSanitize(authUser.phone || 'Not provided')}
-          </p>` : `<p style="font-size:0.88rem;color:var(--text2);margin-bottom:0.8rem">You are browsing as a guest.</p><button class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>`}
+          </p>` : `<p style="font-size:0.88rem;color:var(--text2);margin-bottom:0.8rem">You are browsing as a guest.</p><button type="button" class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>`}
       </div>` : ''}
 
     ${_accountSection === 'addresses' ? `
-      <div class="account-panel">
+      <div class="account-panel" id="account-section-addresses" role="region" aria-label="Saved Addresses" tabindex="-1">
         <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.6rem">Saved Addresses (${savedAddrs.length})</h3>
         ${savedAddrs.length ? savedAddrs.map((a, i) => `
           <div style="display:flex;justify-content:space-between;align-items:center;padding:0.65rem 0;border-bottom:1px solid var(--color-border);font-size:0.85rem">
@@ -1969,7 +2050,7 @@ function renderAccount() {
     ${_accountSection === 'notifications' ? renderNotificationPreferencesPanel() : ''}
 
     ${_accountSection === 'support' ? `
-      <div class="account-panel">
+      <div class="account-panel" id="account-section-support" role="region" aria-label="Help and Support" tabindex="-1">
         <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:0.75rem">Help &amp; Support</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="btn-primary btn-sm" href="https://wa.me/919080729355" target="_blank" rel="noopener"><i class="ph ph-whatsapp-logo"></i> WhatsApp (+91 9080729355)</a>
@@ -1978,7 +2059,7 @@ function renderAccount() {
       </div>` : ''}
 
     ${_accountSection === 'privacy' ? `
-      <div class="account-panel" id="privacySecurityPanel">
+      <div class="account-panel" id="privacySecurityPanel" role="region" aria-label="Privacy and Security" tabindex="-1">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:0.85rem">
           <h3 style="font-size:1rem;color:var(--color-primary);margin:0">Privacy &amp; Security</h3>
           <button type="button" class="btn-primary btn-sm" id="openChangePwBtn" onclick="toggleChangePasswordForm()">
@@ -2748,8 +2829,13 @@ function updateInstallUI() {
 
 function handleInstallMenuClick() {
   if (isAppInstalled()) {
-    _accountSection = 'notifications';
-    navigate('account');
+    if (_currentPage === 'account') {
+      openAccountSection('notifications');
+    } else {
+      _accountSection = 'notifications';
+      navigate('account');
+      scrollToAccountSection('notifications');
+    }
     return;
   }
   openInstallSheet();
@@ -2922,7 +3008,7 @@ function renderNotificationPreferencesPanel() {
   const isGranted = perm === 'granted' && _pushSubscribed;
 
   return `
-    <div class="account-panel" id="notifPrefsPanel">
+    <div class="account-panel" id="notifPrefsPanel" role="region" aria-label="Notification Preferences" tabindex="-1">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:0.9rem">
         <div>
           <h3 style="font-size:1rem;color:var(--color-primary);margin-bottom:2px">Notification Preferences</h3>
