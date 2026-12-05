@@ -178,6 +178,11 @@ router.post('/create-order', optionalAuth, async (req, res) => {
 
 // ── RAZORPAY WEBHOOK (Authoritative Async Confirmation) ───────
 router.post('/webhook', async (req, res) => {
+  const { webhookSecret } = getRazorpayConfig();
+  if (!webhookSecret) {
+    return res.status(503).send('Webhook secret not configured');
+  }
+
   const signature = req.headers['x-razorpay-signature'];
   if (!signature) return res.status(400).send('No signature');
 
@@ -188,9 +193,19 @@ router.post('/webhook', async (req, res) => {
 
   const event = req.body?.event;
   const payment = req.body?.payload?.payment?.entity;
-  const rzpOrderId = payment?.order_id;
+  const orderEntity = req.body?.payload?.order?.entity;
+  const rzpOrderId = payment?.order_id || orderEntity?.id;
 
-  if (event === 'payment.captured' && rzpOrderId && payment?.id) {
+  const isCapturedPaymentEvent = event === 'payment.captured' && Boolean(rzpOrderId && payment?.id);
+  const isOrderPaidEvent =
+    event === 'order.paid' &&
+    Boolean(rzpOrderId && payment?.id) &&
+    String(orderEntity?.status || '').toLowerCase() === 'paid' &&
+    String(payment?.status || '').toLowerCase() === 'captured';
+
+  if (isCapturedPaymentEvent || isOrderPaidEvent) {
+    const verifiedAmountPaise = payment?.amount ?? orderEntity?.amount_paid;
+    const verifiedCurrency = payment?.currency || orderEntity?.currency;
     const txTime = payment.created_at ? new Date(payment.created_at * 1000) : new Date();
     try {
       const existingSession = await PaymentSession.findOne({ razorpayOrderId: rzpOrderId }).lean();
@@ -203,8 +218,8 @@ router.post('/webhook', async (req, res) => {
       const { order, alreadyConfirmed } = await finalizePaidSession({
         razorpayOrderId: rzpOrderId,
         razorpayPaymentId: payment.id,
-        verifiedAmountPaise: payment.amount,
-        verifiedCurrency: payment.currency,
+        verifiedAmountPaise,
+        verifiedCurrency,
         paymentTimestamp: txTime,
         isRecovered: isDelayedOrRecovered,
         reconciledBy: 'webhook',
@@ -229,8 +244,8 @@ router.post('/webhook', async (req, res) => {
         await handleOrphanCapturedPayment({
           razorpayOrderId: rzpOrderId,
           razorpayPaymentId: payment.id,
-          amountPaise: payment.amount,
-          currency: payment.currency,
+          amountPaise: verifiedAmountPaise,
+          currency: verifiedCurrency,
           paymentTimestamp: txTime,
           email: payment.email || null,
           phone: payment.contact || null,

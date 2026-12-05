@@ -2145,3 +2145,192 @@ describe('Swamy Bakery Admin Mobile PWA, Push Alerts & Dashboard API Tests', () 
     }
   });
 });
+
+describe('Razorpay Webhook Migration, Strict Secret & Event Idempotency Tests', () => {
+  const mongoose = require('mongoose');
+  const Product = require('../models/Product');
+  const Order = require('../models/Order');
+  const PaymentSession = require('../models/PaymentSession');
+  const PaymentAuditLog = require('../models/PaymentAuditLog');
+
+  let wServer;
+  let wBaseUrl;
+
+  function wReq(method, p, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(p, wBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (c) => { data += c; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  function signWith(secret, payloadObj) {
+    return crypto.createHmac('sha256', secret).update(JSON.stringify(payloadObj)).digest('hex');
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      wServer = app.listen(0, () => {
+        wBaseUrl = `http://127.0.0.1:${wServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    await new Promise((resolve) => wServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('strictly uses RAZORPAY_WEBHOOK_SECRET and never falls back to RAZORPAY_KEY_SECRET', async () => {
+    const { keySecret, webhookSecret } = getRazorpayConfig();
+    assert.ok(webhookSecret, 'RAZORPAY_WEBHOOK_SECRET must be set');
+    assert.notEqual(webhookSecret, keySecret, 'Webhook secret must be distinct from key secret');
+
+    const payload = { event: 'payment.captured', payload: { payment: { entity: { id: 'pay_x', order_id: 'order_x' } } } };
+    const signedWithKeySecret = signWith(keySecret, payload);
+    const badRes = await wReq('POST', '/api/payments/webhook', payload, { 'x-razorpay-signature': signedWithKeySecret });
+    assert.equal(badRes.status, 400, 'Payload signed with RAZORPAY_KEY_SECRET must be rejected');
+  });
+
+  it('handles payment.failed -> payment.captured recovery, order.paid, and concurrent payment.captured + order.paid idempotently', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const ts = Date.now();
+    const { webhookSecret } = getRazorpayConfig();
+    let testProd = null;
+    const sessionIds = [];
+    const rzpOrderIds = [];
+    const orderIds = [];
+
+    try {
+      testProd = await Product.create({ name: `Webhook Murukku ${ts}`, price: 400, pricePerKg: 400, stock: 20, active: true, category: 'Snacks' });
+      const baseAddr = {
+        firstName: 'WH', lastName: 'Test', phone: '9876543210', email: `wh_${ts}@example.com`,
+        line1: '10 Neyyoor Rd', city: 'Kanyakumari', state: 'Tamil Nadu', pincode: '629802',
+      };
+      const baseItems = [{ id: testProd._id.toString(), name: testProd.name, price: 200, weight: '500g', qty: 1 }];
+
+      // 1. payment.failed followed by later valid payment.captured on the SAME session
+      const rzpOrd1 = `order_wh_retry_${ts}`;
+      const rzpPay1 = `pay_wh_retry_${ts}`;
+      rzpOrderIds.push(rzpOrd1);
+      sessionIds.push(`PS-WH1-${ts}`);
+      await PaymentSession.create({
+        sessionId: `PS-WH1-${ts}`,
+        razorpayOrderId: rzpOrd1,
+        items: baseItems,
+        address: baseAddr,
+        subtotal: 200,
+        deliveryCharge: 49,
+        total: 249,
+        status: 'created',
+      });
+
+      const failEv = { event: 'payment.failed', payload: { payment: { entity: { id: `pay_fail_${ts}`, order_id: rzpOrd1, error_description: 'Bank timeout' } } } };
+      const failRes = await wReq('POST', '/api/payments/webhook', failEv, { 'x-razorpay-signature': signWith(webhookSecret, failEv) });
+      assert.equal(failRes.status, 200);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrd1 }), 0);
+      assert.equal((await Product.findById(testProd._id).lean()).stock, 20);
+
+      // Later valid capture succeeds on the same session!
+      const capEv = { event: 'payment.captured', payload: { payment: { entity: { id: rzpPay1, order_id: rzpOrd1, amount: 24900, currency: 'INR', status: 'captured' } } } };
+      const capRes = await wReq('POST', '/api/payments/webhook', capEv, { 'x-razorpay-signature': signWith(webhookSecret, capEv) });
+      assert.equal(capRes.status, 200);
+      const ord1 = await Order.find({ 'payment.razorpay_order_id': rzpOrd1 }).lean();
+      assert.equal(ord1.length, 1);
+      orderIds.push(ord1[0].orderId);
+      assert.equal(ord1[0].status, 'confirmed');
+      assert.equal((await Product.findById(testProd._id).lean()).stock, 19);
+
+      // 2. Concurrent payment.captured + order.paid + duplicate order.paid -> EXACTLY 1 Order & stock deducted ONCE
+      const rzpOrd2 = `order_wh_paid_${ts}`;
+      const rzpPay2 = `pay_wh_paid_${ts}`;
+      rzpOrderIds.push(rzpOrd2);
+      sessionIds.push(`PS-WH2-${ts}`);
+      await PaymentSession.create({
+        sessionId: `PS-WH2-${ts}`,
+        razorpayOrderId: rzpOrd2,
+        items: baseItems,
+        address: baseAddr,
+        subtotal: 200,
+        deliveryCharge: 49,
+        total: 249,
+        status: 'created',
+      });
+
+      // Uncaptured order.paid must NOT confirm order
+      const uncapOrderPaid = {
+        event: 'order.paid',
+        payload: {
+          order: { entity: { id: rzpOrd2, amount_paid: 24900, currency: 'INR', status: 'paid' } },
+          payment: { entity: { id: rzpPay2, order_id: rzpOrd2, amount: 24900, currency: 'INR', status: 'authorized' } },
+        },
+      };
+      const uncapRes = await wReq('POST', '/api/payments/webhook', uncapOrderPaid, { 'x-razorpay-signature': signWith(webhookSecret, uncapOrderPaid) });
+      assert.equal(uncapRes.status, 200);
+      assert.equal(await Order.countDocuments({ 'payment.razorpay_order_id': rzpOrd2 }), 0);
+
+      // Valid concurrent order.paid + payment.captured
+      const validOrderPaid = {
+        event: 'order.paid',
+        payload: {
+          order: { entity: { id: rzpOrd2, amount_paid: 24900, currency: 'INR', status: 'paid' } },
+          payment: { entity: { id: rzpPay2, order_id: rzpOrd2, amount: 24900, currency: 'INR', status: 'captured' } },
+        },
+      };
+      const validCap2 = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: rzpPay2, order_id: rzpOrd2, amount: 24900, currency: 'INR', status: 'captured' } } },
+      };
+
+      const [r1, r2, r3] = await Promise.all([
+        wReq('POST', '/api/payments/webhook', validOrderPaid, { 'x-razorpay-signature': signWith(webhookSecret, validOrderPaid) }),
+        wReq('POST', '/api/payments/webhook', validCap2, { 'x-razorpay-signature': signWith(webhookSecret, validCap2) }),
+        wReq('POST', '/api/payments/webhook', validOrderPaid, { 'x-razorpay-signature': signWith(webhookSecret, validOrderPaid) }),
+      ]);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      assert.equal(r3.status, 200);
+
+      const ord2 = await Order.find({ 'payment.razorpay_order_id': rzpOrd2 }).lean();
+      assert.equal(ord2.length, 1, 'Concurrent order.paid + payment.captured must create EXACTLY 1 Order');
+      orderIds.push(ord2[0].orderId);
+      assert.equal((await Product.findById(testProd._id).lean()).stock, 18, 'Stock must be deducted ONCE');
+    } finally {
+      if (orderIds.length) await Order.deleteMany({ orderId: { $in: orderIds } }).catch(() => {});
+      if (sessionIds.length) await PaymentSession.deleteMany({ sessionId: { $in: sessionIds } }).catch(() => {});
+      if (rzpOrderIds.length) await PaymentAuditLog.deleteMany({ razorpayOrderId: { $in: rzpOrderIds } }).catch(() => {});
+      if (testProd) await Product.deleteOne({ _id: testProd._id }).catch(() => {});
+    }
+  });
+});

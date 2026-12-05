@@ -37,11 +37,12 @@ function getRazorpayConfig() {
       : (process.env.RAZORPAY_TEST_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET)
   );
 
+  // Strictly use dedicated RAZORPAY_WEBHOOK_SECRET (never fall back to RAZORPAY_KEY_SECRET)
   const webhookSecret = cleanEnvValue(
     mode === 'live'
       ? (process.env.RAZORPAY_LIVE_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET)
       : (process.env.RAZORPAY_TEST_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET)
-  ) || keySecret;
+  );
 
   if (mode === 'live' && keyId && !keyId.startsWith('rzp_live_')) {
     throw new Error('RAZORPAY_MODE is live but Key ID is not a live key (rzp_live_...)');
