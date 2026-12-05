@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swamy-bakery-v5';
+const CACHE_NAME = 'swamy-bakery-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

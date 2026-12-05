@@ -3,8 +3,10 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Swamy Bakery — Freshly Baked Happiness, Delivered</title>
-<meta name="description" content="Swamy Bakery — Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000."/>
+<title>Swamy Bakery — Fresh Snacks, Sweets &amp; Bakery Delivery in Neyyoor, Monday Market &amp; Kanyakumari</title>
+<meta name="description" content="Swamy Bakery in Neyyoor &amp; Monday Market, Kanyakumari, Tamil Nadu — Order fresh traditional snacks, banana chips, murukku, mixture, and sweets online since 2000."/>
+<meta name="robots" content="index, follow"/>
+<link rel="icon" type="image/png" href="/assets/icon-192.png"/>
 <meta name="theme-color" content="#1F2A44"/>
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
@@ -26,41 +28,62 @@
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js"></script>
 
   <!-- SEO Canonical -->
-  <link rel="canonical" href="https://swamybakery.in" />
+  <link rel="canonical" id="seoCanonical" href="https://swamybakery.in/" />
 
-  <!-- Organization Structured Data -->
+  <!-- Bakery / LocalBusiness & WebSite Structured Data (Verified Business Details Only) -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "Bakery",
-    "name": "Swamy Bakery",
-    "url": "https://swamybakery.in",
-    "logo": "https://swamybakery.in/logo.webp",
-    "foundingDate": "2000",
-    "telephone": "+91-9080729355",
-    "email": "swamybakery3@gmail.com",
-    "address": {
-      "@type": "PostalAddress",
-      "addressLocality": "Kanyakumari",
-      "addressRegion": "Tamil Nadu",
-      "postalCode": "629802",
-      "addressCountry": "IN"
-    }
+    "@graph": [
+      {
+        "@type": ["Bakery", "LocalBusiness"],
+        "@id": "https://swamybakery.in/#bakery",
+        "name": "Swamy Bakery",
+        "url": "https://swamybakery.in/",
+        "logo": "https://swamybakery.in/logo.webp",
+        "image": "https://swamybakery.in/logo.png",
+        "foundingDate": "2000",
+        "telephone": "+91-9080729355",
+        "email": "swamybakery3@gmail.com",
+        "priceRange": "₹",
+        "address": {
+          "@type": "PostalAddress",
+          "streetAddress": "Neyyoor, Monday Market",
+          "addressLocality": "Kanyakumari",
+          "addressRegion": "Tamil Nadu",
+          "postalCode": "629802",
+          "addressCountry": "IN"
+        },
+        "areaServed": [
+          { "@type": "Place", "name": "Neyyoor, Kanyakumari" },
+          { "@type": "Place", "name": "Monday Market, Kanyakumari" },
+          { "@type": "AdministrativeArea", "name": "Kanyakumari District, Tamil Nadu" },
+          { "@type": "State", "name": "Tamil Nadu" }
+        ]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://swamybakery.in/#website",
+        "url": "https://swamybakery.in/",
+        "name": "Swamy Bakery",
+        "publisher": { "@id": "https://swamybakery.in/#bakery" }
+      }
+    ]
   }
   </script>
 
   <!-- Open Graph Meta Tags -->
-  <meta property="og:title" content="Swamy Bakery — Freshly Baked Happiness, Delivered" />
-  <meta property="og:description" content="Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000." />
+  <meta property="og:title" content="Swamy Bakery — Fresh Snacks &amp; Sweets in Neyyoor, Monday Market &amp; Kanyakumari" />
+  <meta property="og:description" content="Authentic fresh-baked snacks, banana chips, murukku, mixture &amp; sweets from Swamy Bakery in Neyyoor, Monday Market, Kanyakumari, Tamil Nadu since 2000." />
   <meta property="og:image" content="https://swamybakery.in/logo.png" />
-  <meta property="og:url" content="https://swamybakery.in" />
+  <meta property="og:url" content="https://swamybakery.in/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Swamy Bakery" />
 
   <!-- Twitter Card Meta Tags -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Swamy Bakery — Freshly Baked Happiness, Delivered" />
-  <meta name="twitter:description" content="Premium fresh-baked snacks, sweets and cakes. Order online for home delivery in Kanyakumari. Authentic Indian flavours since 2000." />
+  <meta name="twitter:title" content="Swamy Bakery — Fresh Snacks &amp; Sweets in Neyyoor, Monday Market &amp; Kanyakumari" />
+  <meta name="twitter:description" content="Authentic fresh-baked snacks, banana chips, murukku, mixture &amp; sweets from Swamy Bakery in Neyyoor, Monday Market, Kanyakumari, Tamil Nadu since 2000." />
   <meta name="twitter:image" content="https://swamybakery.in/logo.png" />
 </head>
 <body>

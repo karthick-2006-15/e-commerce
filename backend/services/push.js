@@ -3,6 +3,11 @@ const PushSubscription = require('../models/PushSubscription');
 const Order = require('../models/Order');
 
 let _vapidConfigured = false;
+let _testPushSender = null;
+
+function setWebPushSenderForTest(fn) {
+  _testPushSender = typeof fn === 'function' ? fn : null;
+}
 
 const DEFAULT_PREFERENCES = {
   transactional: {
@@ -65,10 +70,14 @@ const STATUS_MESSAGES = {
 
 async function sendToSubscription(sub, payload) {
   try {
-    await webpush.sendNotification(
-      { endpoint: sub.endpoint, keys: sub.keys },
-      JSON.stringify(payload)
-    );
+    if (_testPushSender) {
+      await _testPushSender({ endpoint: sub.endpoint, keys: sub.keys }, payload);
+    } else {
+      await webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: sub.keys },
+        JSON.stringify(payload)
+      );
+    }
     return { ok: true };
   } catch (err) {
     if (err.statusCode === 404 || err.statusCode === 410) {
@@ -164,6 +173,7 @@ module.exports = {
   DEFAULT_PREFERENCES,
   normalizeNotificationPrefs,
   ensureVapid,
+  setWebPushSenderForTest,
   sendOrderStatusPush,
   sendPromoCampaignPush,
 };

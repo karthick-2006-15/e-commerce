@@ -103,6 +103,92 @@ async function apiFetch(path, options = {}) {
 // ============================================================
 let _currentPage = 'home';
 
+const PAGE_SEO = {
+  home: {
+    title: 'Swamy Bakery — Fresh Snacks, Sweets & Bakery Delivery in Neyyoor, Monday Market & Kanyakumari',
+    desc: 'Swamy Bakery in Neyyoor & Monday Market, Kanyakumari, Tamil Nadu — Order fresh traditional snacks, banana chips, murukku, mixture, and sweets online since 2000.',
+    path: '/',
+  },
+  shop: {
+    title: 'Shop Fresh Snacks, Sweets & Chips — Swamy Bakery Kanyakumari',
+    desc: 'Browse fresh banana chips, spicy mixture, murukku, and traditional sweets baked daily at Swamy Bakery in Neyyoor & Monday Market, Kanyakumari.',
+    path: '/shop',
+  },
+  about: {
+    title: 'About Swamy Bakery — Neyyoor & Monday Market, Kanyakumari Since 2000',
+    desc: 'Learn about Swamy Bakery’s heritage in Neyyoor & Monday Market, Kanyakumari district, Tamil Nadu — FSSAI certified traditional snacks and sweets since 2000.',
+    path: '/about',
+  },
+  contact: {
+    title: 'Contact Swamy Bakery — Neyyoor, Monday Market, Kanyakumari',
+    desc: 'Contact Swamy Bakery in Neyyoor & Monday Market, Kanyakumari (629802), Tamil Nadu. Call or WhatsApp +91 9080729355 or email swamybakery3@gmail.com.',
+    path: '/contact',
+  },
+  shipping: {
+    title: 'Shipping Policy — Swamy Bakery Kanyakumari',
+    desc: 'Delivery timelines, courier charges, and shipping policy for Swamy Bakery orders from Kanyakumari, Tamil Nadu.',
+    path: '/shipping-policy',
+  },
+  privacy: {
+    title: 'Privacy Policy — Swamy Bakery',
+    desc: 'Read how Swamy Bakery protects your personal, delivery, and payment information.',
+    path: '/privacy-policy',
+  },
+  terms: {
+    title: 'Terms & Conditions — Swamy Bakery',
+    desc: 'Terms and conditions for ordering snacks and sweets online from Swamy Bakery.',
+    path: '/terms',
+  },
+  refund: {
+    title: 'Refund & Cancellation Policy — Swamy Bakery',
+    desc: 'Refund, replacement, and order cancellation policy for Swamy Bakery online orders.',
+    path: '/return-policy',
+  },
+};
+
+function updateSeoForPage(page, product = null) {
+  const origin = 'https://swamybakery.in';
+  let title = PAGE_SEO[page]?.title || PAGE_SEO.home.title;
+  let desc = PAGE_SEO[page]?.desc || PAGE_SEO.home.desc;
+  let canonical = origin + (PAGE_SEO[page]?.path || '/');
+
+  const existingProdLd = document.getElementById('dynamicProductSchema');
+  if (product) {
+    const unit250 = getPriceByWeight(product.pricePerKg || product.price || 0, 250);
+    title = `${product.name} — Buy Fresh Online | Swamy Bakery Kanyakumari`;
+    desc = (product.description || product.desc || `Order fresh ${product.name} from Swamy Bakery in Neyyoor & Monday Market, Kanyakumari, Tamil Nadu.`).slice(0, 155);
+    canonical = `${origin}/#product-${getProductId(product)}`;
+    const schema = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: product.name,
+      description: desc,
+      image: product.image ? (product.image.startsWith('http') ? product.image : `${origin}${product.image.startsWith('/') ? '' : '/'}${product.image}`) : `${origin}/logo.png`,
+      brand: { '@type': 'Brand', name: 'Swamy Bakery' },
+      offers: {
+        '@type': 'Offer',
+        priceCurrency: 'INR',
+        price: unit250,
+        availability: Number(product.stock ?? 10) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        url: canonical,
+      },
+    };
+    const scriptEl = existingProdLd || document.createElement('script');
+    scriptEl.id = 'dynamicProductSchema';
+    scriptEl.type = 'application/ld+json';
+    scriptEl.textContent = JSON.stringify(schema);
+    if (!existingProdLd) document.head.appendChild(scriptEl);
+  } else if (existingProdLd) {
+    existingProdLd.remove();
+  }
+
+  document.title = title;
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute('content', desc);
+  const canonEl = document.getElementById('seoCanonical') || document.querySelector('link[rel="canonical"]');
+  if (canonEl) canonEl.setAttribute('href', canonical);
+}
+
 function navigate(page, opts = {}) {
   closeMobileMenu({ skipScrollRestore: true, restoreFocus: false });
   // Push a history entry so swipe-back stays inside the app
@@ -121,7 +207,7 @@ function navigate(page, opts = {}) {
   if (mbnEl) mbnEl.classList.add('active');
   window.scrollTo(0, 0);
   if (page !== 'product') {
-    document.title = 'Swamy Bakery — Freshly Baked Happiness, Delivered';
+    updateSeoForPage(page);
   }
   if (page === 'shop')     renderShop();
   if (page === 'cart')     renderCart();
@@ -761,6 +847,7 @@ async function openProduct(pid, opts = {}) {
   wishBtn.onclick = (e) => toggleWishlist(e, String(pid));
 
   // Reviews Tab
+  updateSeoForPage('product', p);
   const reviewsList = document.getElementById('pdpReviewsList');
   if (hasReviews && REVIEWS && REVIEWS.length) {
     reviewsList.innerHTML = `<div class="review-card" style="margin-bottom:1rem">
@@ -973,6 +1060,14 @@ function renderCart() {
   if (!el) return;
   if (cart.length === 0) {
     el.innerHTML = `<div style="grid-column:1/-1"><div class="empty-state"><div class="empty-icon"><i class="ph ph-shopping-cart"></i></div><h3>Your cart is empty</h3><p>Add some freshly made snacks!</p><button class="btn-primary" onclick="navigate('shop')">Browse Snacks →</button></div></div>`;
+    return;
+  }
+  if (!allProducts || allProducts.length === 0) {
+    el.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:2rem;color:var(--text2)">Loading your cart items...</div>`;
+    apiFetch('/products').then((data) => {
+      allProducts = data.products || [];
+      if (_currentPage === 'cart') renderCart();
+    }).catch(() => {});
     return;
   }
   const { subtotal, delivery, discount, productSavings, totalSavings, total } = getCartTotals();
@@ -2425,12 +2520,26 @@ function toggleMobileMenu() {
 })();
 
 const VALID_ROUTES = ['home', 'shop', 'cart', 'checkout', 'wishlist', 'about', 'myorders', 'account', 'contact', 'privacy', 'shipping', 'terms', 'refund', 'order-success'];
+const PATHNAME_TO_ROUTE = {
+  '/shop': 'shop',
+  '/about': 'about',
+  '/contact': 'contact',
+  '/shipping-policy': 'shipping',
+  '/privacy-policy': 'privacy',
+  '/terms': 'terms',
+  '/return-policy': 'refund',
+};
 
 function applyHashRoute(hashStr, isBoot = false) {
-  const hash = String(hashStr || '').replace(/^#/, '');
+  let hash = String(hashStr || '').replace(/^#/, '');
+  if (!hash && isBoot) {
+    const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (PATHNAME_TO_ROUTE[cleanPath]) hash = PATHNAME_TO_ROUTE[cleanPath];
+  }
   if (!hash || hash === 'home') {
     if (isBoot) history.replaceState({ page: 'home' }, '', '#home');
     else if (_currentPage !== 'home') navigate('home', { fromPopstate: true });
+    updateSeoForPage('home');
     return;
   }
   if (hash.startsWith('product-')) {

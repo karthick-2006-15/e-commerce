@@ -1592,3 +1592,295 @@ describe('Production Remediation, Caching, Pagination, Compression & Security Te
     assert.ok(planStr.includes('IXSCAN'), 'Order query by userId + createdAt must use IXSCAN');
   });
 });
+
+describe('End-to-End Customer Journey, Web Push Delivery & Technical SEO Tests', () => {
+  const mongoose = require('mongoose');
+  const User = require('../models/User');
+  const Product = require('../models/Product');
+  const Coupon = require('../models/Coupon');
+  const Order = require('../models/Order');
+  const PaymentSession = require('../models/PaymentSession');
+  const PushSubscription = require('../models/PushSubscription');
+  const { setWebPushSenderForTest } = require('../services/push');
+
+  let eServer;
+  let eBaseUrl;
+
+  function eReq(method, p, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(p, eBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (c) => { data += c; });
+          res.on('end', () => {
+            let json = null;
+            try { json = JSON.parse(data); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, body: json, text: data });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  function signRzpPayment(rzpOrderId, rzpPaymentId) {
+    const { keySecret } = getRazorpayConfig();
+    return crypto.createHmac('sha256', keySecret).update(`${rzpOrderId}|${rzpPaymentId}`).digest('hex');
+  }
+
+  before(async () => {
+    process.env.VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || 'test-vapid-pub-key';
+    process.env.VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || 'test-vapid-priv-key';
+    await new Promise((resolve) => {
+      eServer = app.listen(0, () => {
+        eBaseUrl = `http://127.0.0.1:${eServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    setWebPushSenderForTest(null);
+    await new Promise((resolve) => eServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('validates technical & local SEO: robots.txt, sitemap.xml, meta tags, and accurate JSON-LD schema without fake ratings', async () => {
+    const robots = await eReq('GET', '/robots.txt');
+    assert.equal(robots.status, 200);
+    assert.match(robots.text, /Disallow:\s*\/admin/);
+    assert.match(robots.text, /Disallow:\s*\/api\//);
+    assert.match(robots.text, /Sitemap:\s*https:\/\/swamybakery\.in\/sitemap\.xml/);
+
+    const sitemap = await eReq('GET', '/sitemap.xml');
+    assert.equal(sitemap.status, 200);
+    assert.match(sitemap.text, /https:\/\/swamybakery\.in\/shop/);
+    assert.match(sitemap.text, /https:\/\/swamybakery\.in\/about/);
+    assert.match(sitemap.text, /https:\/\/swamybakery\.in\/contact/);
+    assert.equal(sitemap.text.includes('/admin'), false, 'Sitemap must exclude /admin');
+    assert.equal(sitemap.text.includes('/checkout'), false, 'Sitemap must exclude /checkout');
+    assert.equal(sitemap.text.includes('/cart'), false, 'Sitemap must exclude /cart');
+
+    const home = await eReq('GET', '/index.html');
+    assert.equal(home.status, 200);
+    assert.match(home.text, /<link rel="icon"/);
+    assert.match(home.text, /<meta name="robots" content="index, follow"/);
+    assert.match(home.text, /<link rel="canonical"/);
+    assert.match(home.text, /property="og:title"/);
+    assert.match(home.text, /name="twitter:card"/);
+    assert.match(home.text, /Neyyoor/);
+    assert.match(home.text, /Monday Market/);
+    assert.match(home.text, /Kanyakumari/);
+    assert.equal(home.text.includes('aggregateRating'), false, 'Schema must not contain fabricated aggregateRating');
+
+    // Parse embedded JSON-LD strictly
+    const ldMatch = home.text.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    assert.ok(ldMatch, 'JSON-LD script tag must exist');
+    const parsedLd = JSON.parse(ldMatch[1]);
+    assert.ok(Array.isArray(parsedLd['@graph']) && parsedLd['@graph'].length >= 2);
+  });
+
+  it('executes complete 18-step customer journey + Web Push delivery, deduplication, promo targeting & 410 expired cleanup', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const ts = Date.now();
+    const custEmail = `e2e_cust_${ts}@example.com`;
+    const adminEmail = `e2e_admin_${ts}@example.com`;
+    const couponCode = `E2E${String(ts).slice(-5)}`;
+    const ep1 = `https://push.test.local/device1-${ts}`;
+    const ep2 = `https://push.test.local/device2-${ts}`;
+    const epExpired = `https://push.test.local/expired-${ts}`;
+
+    let custUser = null;
+    let adminUser = null;
+    let testProduct = null;
+    let testCoupon = null;
+    let createdSessionId = null;
+    let createdOrderId = null;
+
+    const deliveredPushes = [];
+
+    try {
+      custUser = await User.create({ name: 'E2E Customer', email: custEmail, phone: '9876543210', password: 'HashedPassword#1', role: 'user' });
+      adminUser = await User.create({ name: 'E2E Admin', email: adminEmail, phone: '9876543211', password: 'HashedPassword#1', role: 'admin' });
+      testProduct = await Product.create({ name: `E2E Banana Chips ${ts}`, price: 400, pricePerKg: 400, stock: 15, active: true, category: 'Snacks', image: '/assets/products/banana-chips-52bcb40e38.jpg' });
+      testCoupon = await Coupon.create({ code: couponCode, discount: 10, type: 'percent', min: 100, maxUses: 10, uses: 0, active: true });
+
+      const custToken = jwt.sign({ id: custUser._id.toString(), email: custEmail, role: 'user', tv: 0 }, process.env.JWT_SECRET);
+      const adminToken = jwt.sign({ id: adminUser._id.toString(), email: adminEmail, role: 'admin', tv: 0 }, process.env.JWT_SECRET);
+
+      // Intercept Web Push delivery and simulate 410 Gone for epExpired
+      setWebPushSenderForTest(async (sub, payload) => {
+        if (sub.endpoint === epExpired) {
+          const err = new Error('Subscription expired');
+          err.statusCode = 410;
+          throw err;
+        }
+        deliveredPushes.push({ endpoint: sub.endpoint, payload });
+      });
+
+      // 1. Subscribe 2 active devices (1 with promoOptIn=true, 1 with promoOptIn=false) + 1 expired device
+      const sub1 = await eReq('POST', '/api/push/subscribe', {
+        subscription: { endpoint: ep1, keys: { p256dh: 'key1', auth: 'auth1' } },
+        preferences: {
+          transactional: { orderConfirmed: true, orderShipped: true, outForDelivery: true, orderDelivered: true },
+          promotional: { newOffers: true, festivalDiscounts: false, newProducts: false, specialCoupons: false },
+        },
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(sub1.status, 201);
+
+      // Re-subscribing same endpoint must NOT create duplicate subscription
+      const sub1Dup = await eReq('POST', '/api/push/subscribe', {
+        subscription: { endpoint: ep1, keys: { p256dh: 'key1', auth: 'auth1' } },
+        preferences: {
+          transactional: { orderConfirmed: true, orderShipped: true, outForDelivery: true, orderDelivered: true },
+          promotional: { newOffers: true, festivalDiscounts: false, newProducts: false, specialCoupons: false },
+        },
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(sub1Dup.status, 201);
+      assert.equal(await PushSubscription.countDocuments({ endpoint: ep1 }), 1);
+
+      // Second device (transactional only, promo disabled)
+      const sub2 = await eReq('POST', '/api/push/subscribe', {
+        subscription: { endpoint: ep2, keys: { p256dh: 'key2', auth: 'auth2' } },
+        orderOptIn: true,
+        promoOptIn: false,
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(sub2.status, 201);
+
+      // Expired device
+      await PushSubscription.create({
+        endpoint: epExpired,
+        keys: { p256dh: 'key3', auth: 'auth3' },
+        userId: custUser._id,
+        orderOptIn: true,
+        promoOptIn: false,
+      });
+
+      // 2. Browse products & product detail
+      const listRes = await eReq('GET', '/api/products?limit=20');
+      assert.equal(listRes.status, 200);
+      const detRes = await eReq('GET', `/api/products/${testProduct._id}`);
+      assert.equal(detRes.status, 200);
+      assert.equal(detRes.body.product.name, testProduct.name);
+
+      // 3. Validate coupon
+      const cpRes = await eReq('POST', '/api/coupons/validate', { code: couponCode, subtotal: 200 });
+      assert.equal(cpRes.status, 200);
+      assert.equal(cpRes.body.discount, 20);
+
+      // 4. Create temporary PaymentSession (unpaid -> must NOT trigger any push notification)
+      const rzpOrderId = `order_e2e_${ts}`;
+      const rzpPayId = `pay_e2e_${ts}`;
+      createdSessionId = `PS-E2E-${ts}`;
+      await PaymentSession.create({
+        sessionId: createdSessionId,
+        idempotencyKey: `idem_e2e_${ts}`,
+        razorpayOrderId: rzpOrderId,
+        userId: custUser._id,
+        items: [{ id: testProduct._id.toString(), name: testProduct.name, price: 200, weight: '500g', qty: 1, image: testProduct.image }],
+        address: { firstName: 'E2E', lastName: 'Customer', phone: '9876543210', email: custEmail, line1: '10 Neyyoor Road', city: 'Kanyakumari', state: 'Tamil Nadu', pincode: '629802' },
+        subtotal: 200,
+        discount: 20,
+        couponCode,
+        deliveryCharge: 49,
+        total: 229,
+        status: 'created',
+      });
+      assert.equal(deliveredPushes.length, 0, 'Unpaid session must NOT send notifications');
+
+      // 5. Verify Razorpay signature & confirm order via POST /api/orders
+      const sig = signRzpPayment(rzpOrderId, rzpPayId);
+      const confirmRes = await eReq('POST', '/api/orders', {
+        sessionId: createdSessionId,
+        payment: { method: 'online', razorpay_order_id: rzpOrderId, razorpay_payment_id: rzpPayId, razorpay_signature: sig },
+      }, { Authorization: `Bearer ${custToken}` });
+      assert.equal(confirmRes.status, 200);
+      createdOrderId = confirmRes.body.order.orderId;
+
+      // Allow async push promise to settle
+      await new Promise(r => setTimeout(r, 150));
+
+      // Verify stock deducted ONCE (15 -> 14) & coupon used ONCE
+      assert.equal((await Product.findById(testProduct._id).lean()).stock, 14);
+      assert.equal((await Coupon.findOne({ code: couponCode }).lean()).uses, 1);
+
+      // Verify order appears in My Orders, Admin Orders, and Order Tracking
+      const myOrders = await eReq('GET', '/api/orders/my-orders', null, { Authorization: `Bearer ${custToken}` });
+      assert.ok(myOrders.body.orders.some(o => o.orderId === createdOrderId));
+      const adminOrders = await eReq('GET', '/api/orders/all', null, { Authorization: `Bearer ${adminToken}` });
+      assert.ok(adminOrders.body.orders.some(o => o.orderId === createdOrderId));
+      const trackRes = await eReq('GET', `/api/orders/${createdOrderId}`, null, { Authorization: `Bearer ${custToken}` });
+      assert.equal(trackRes.status, 200);
+      assert.equal(trackRes.body.order.status, 'confirmed');
+
+      // Verify Order Confirmed push delivered to BOTH active devices & expired 410 device auto-cleaned!
+      const confirmedPushes = deliveredPushes.filter(p => p.payload.title === 'Order Confirmed');
+      assert.equal(confirmedPushes.length, 2, 'Order Confirmed must reach both active user devices');
+      assert.equal(confirmedPushes[0].payload.url, '/#myorders');
+      assert.equal(await PushSubscription.countDocuments({ endpoint: epExpired }), 0, '410 Gone subscription must be auto-deleted');
+
+      // 6. Admin updates status -> out_for_delivery -> delivered; verify notifications delivered ONCE each
+      const upd1 = await eReq('PUT', `/api/orders/${createdOrderId}`, { status: 'out_for_delivery' }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(upd1.status, 200);
+      await new Promise(r => setTimeout(r, 150));
+      assert.equal(deliveredPushes.filter(p => p.payload.title === 'Out for Delivery').length, 2);
+
+      // Repeating same status update must NOT send duplicate push
+      await eReq('PUT', `/api/orders/${createdOrderId}`, { status: 'out_for_delivery' }, { Authorization: `Bearer ${adminToken}` });
+      await new Promise(r => setTimeout(r, 100));
+      assert.equal(deliveredPushes.filter(p => p.payload.title === 'Out for Delivery').length, 2, 'Duplicate status push must be deduplicated');
+
+      const upd2 = await eReq('PUT', `/api/orders/${createdOrderId}`, { status: 'delivered' }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(upd2.status, 200);
+      await new Promise(r => setTimeout(r, 150));
+      assert.equal(deliveredPushes.filter(p => p.payload.title === 'Order Delivered').length, 2);
+
+      // 7. Promotional campaign targets ONLY opted-in ep1 (NOT ep2)
+      const promoRes = await eReq('POST', '/api/push/campaign', {
+        title: 'Test Festive Offer',
+        body: 'Fresh chips ready!',
+        url: '/#shop',
+        category: 'newOffers',
+      }, { Authorization: `Bearer ${adminToken}` });
+      assert.equal(promoRes.status, 200);
+      const promoPushes = deliveredPushes.filter(p => p.payload.title === 'Test Festive Offer');
+      assert.ok(promoPushes.some(p => p.endpoint === ep1), 'Opted-in device must receive promo');
+      assert.equal(promoPushes.some(p => p.endpoint === ep2), false, 'Non-promo device must NOT receive promo');
+
+      // 8. Unsubscribe removes subscription from MongoDB
+      const unsub = await eReq('POST', '/api/push/unsubscribe', { endpoint: ep1 });
+      assert.equal(unsub.status, 200);
+      assert.equal(await PushSubscription.countDocuments({ endpoint: ep1 }), 0);
+    } finally {
+      setWebPushSenderForTest(null);
+      if (createdOrderId) await Order.deleteOne({ orderId: createdOrderId }).catch(() => {});
+      if (createdSessionId) await PaymentSession.deleteOne({ sessionId: createdSessionId }).catch(() => {});
+      await PushSubscription.deleteMany({ endpoint: { $in: [ep1, ep2, epExpired] } }).catch(() => {});
+      if (testCoupon) await Coupon.deleteOne({ _id: testCoupon._id }).catch(() => {});
+      if (testProduct) await Product.deleteOne({ _id: testProduct._id }).catch(() => {});
+      if (custUser) await User.deleteOne({ _id: custUser._id }).catch(() => {});
+      if (adminUser) await User.deleteOne({ _id: adminUser._id }).catch(() => {});
+    }
+  });
+});
