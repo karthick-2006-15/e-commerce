@@ -507,19 +507,28 @@ userRouter.delete('/addresses/:addressId', auth, requireDb, async (req, res) => 
   }
 });
 
-// ── GET ALL USERS (admin) ─────────────────────────────────────
+// ── GET ALL USERS (admin, paginated) ──────────────────────────
 userRouter.get('/', auth, isAdmin, requireDb, async (req, res) => {
   try {
-    const [users, orderCounts] = await Promise.all([
-      User.find({}, '-password').lean(),
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+
+    const [users, total, orderCounts] = await Promise.all([
+      User.find({}, '-password').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      User.countDocuments({}),
       Order.aggregate([
-        { $match: { userId: { $ne: null } } },
+        { $match: { userId: { $ne: null }, status: { $ne: 'pending' } } },
         { $group: { _id: '$userId', count: { $sum: 1 } } }
       ])
     ]);
     const countMap = new Map(orderCounts.map(o => [String(o._id), o.count]));
     const enriched = users.map(u => ({ ...u, orders: countMap.get(String(u._id)) || 0 }));
-    res.json({ success: true, users: enriched });
+    res.json({
+      success: true,
+      users: enriched,
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

@@ -149,6 +149,7 @@ function showPanel(name, el) {
   if (name === 'coupons')        loadCoupons();
   if (name === 'campaigns')      loadCampaignStats();
   if (name === 'security')       loadSecurityEvents();
+  if (name === 'settings')       loadSettings();
 }
 
 function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
@@ -1198,9 +1199,61 @@ async function viewReconcileTx(id) {
 }
 
 // ============================================================
-// SETTINGS
+// SETTINGS (Persisted in MongoDB via /api/settings)
 // ============================================================
-function saveSettings() { toast('Settings saved!', 'green'); }
+async function loadSettings() {
+  const apiEl = document.getElementById('set-api');
+  if (apiEl) apiEl.value = API_BASE;
+  try {
+    const [setRes, cfgRes] = await Promise.all([
+      fetch(`${API_BASE}/settings`),
+      fetch(`${API_BASE}/config`),
+    ]);
+    const setData = await setRes.json().catch(() => ({}));
+    const cfgData = await cfgRes.json().catch(() => ({}));
+    const s = setData.settings;
+    if (s) {
+      if (document.getElementById('set-name')) document.getElementById('set-name').value = s.storeName || '';
+      if (document.getElementById('set-tag')) document.getElementById('set-tag').value = s.tagline || '';
+      if (document.getElementById('set-phone')) document.getElementById('set-phone').value = s.phone || '';
+      if (document.getElementById('set-email')) document.getElementById('set-email').value = s.email || '';
+      if (document.getElementById('set-addr')) document.getElementById('set-addr').value = s.address || '';
+      if (document.getElementById('set-free')) document.getElementById('set-free').value = s.freeDeliveryAbove ?? 499;
+      if (document.getElementById('set-dcharge')) document.getElementById('set-dcharge').value = s.deliveryCharge ?? 49;
+    }
+    const rzpEl = document.getElementById('set-rzp');
+    if (rzpEl && cfgData.success) {
+      rzpEl.value = `${String(cfgData.razorpayMode || 'test').toUpperCase()} — ${cfgData.razorpayKeyId || 'Not configured'}`;
+    }
+  } catch {
+    toast('Could not load store settings', 'red');
+  }
+}
+
+async function saveSettings() {
+  try {
+    const payload = {
+      storeName: document.getElementById('set-name')?.value.trim(),
+      tagline: document.getElementById('set-tag')?.value.trim(),
+      phone: document.getElementById('set-phone')?.value.trim(),
+      email: document.getElementById('set-email')?.value.trim(),
+      address: document.getElementById('set-addr')?.value.trim(),
+      freeDeliveryAbove: Number(document.getElementById('set-free')?.value || 0),
+      deliveryCharge: Number(document.getElementById('set-dcharge')?.value || 0),
+    };
+    const res = await fetch(`${API_BASE}/settings`, {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Could not save settings');
+    toast('Store settings saved to database!', 'green');
+  } catch (err) {
+    toast(err.message || 'Failed to save settings', 'red');
+  }
+}
+
 async function testAPI() {
   try {
     const res  = await fetch(`${API_BASE}/health`);
@@ -1287,19 +1340,4 @@ function statusBadge(status) {
 function formatDate(d) {
   if (!d) return '-';
   return new Date(d).toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
-}
-
-function mockCustomers() {
-  return [
-    { name:'Priya Raman', email:'priya@gmail.com', phone:'9876543210', orders:5, createdAt: new Date(Date.now()-86400000*10).toISOString() },
-    { name:'Karthik Shankar', email:'karthik@gmail.com', phone:'9876541234', orders:3, createdAt: new Date(Date.now()-86400000*5).toISOString() },
-  ];
-}
-
-function localProducts() {
-  return [
-    {id:1,name:'Black Forest Cake',category:'Cakes',price:549,oldPrice:699,weight:'500g',emoji:'<i class="ph ph-cake"></i>',badge:'Best Seller',rating:4.8},
-    {id:2,name:'Butter Cookies Box',category:'Cookies',price:199,oldPrice:249,weight:'250g',emoji:'<i class="ph ph-cookie"></i>',badge:'10% Off',rating:4.6},
-    {id:3,name:'Whole Wheat Bread',category:'Breads',price:65,oldPrice:75,weight:'400g',emoji:'🍞',badge:'Fresh',rating:4.5},
-  ];
 }

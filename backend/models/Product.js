@@ -16,6 +16,9 @@ const productSchema = new mongoose.Schema({
   ingredients: { type: String, default: '' },
   tags:        { type: [String], default: [] },
   stock:       { type: Number, default: 100 },
+  active:      { type: Boolean, default: true, index: true },
 }, { timestamps: true });
+
+productSchema.index({ active: 1, category: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Product', productSchema);

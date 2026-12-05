@@ -35,5 +35,9 @@ const orderSchema = new mongoose.Schema({
 
 orderSchema.index({ 'payment.razorpay_payment_id': 1 }, { unique: true, sparse: true });
 orderSchema.index({ 'payment.razorpay_order_id': 1 }, { unique: true, sparse: true });
+orderSchema.index({ userId: 1, createdAt: -1 });
+orderSchema.index({ status: 1, createdAt: -1 });
+orderSchema.index({ 'guestInfo.email': 1, createdAt: -1 });
+orderSchema.index({ 'address.email': 1, createdAt: -1 });
 
 module.exports = mongoose.model('Order', orderSchema);

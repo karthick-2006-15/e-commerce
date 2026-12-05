@@ -187,7 +187,6 @@
         <div class="table-header">
           <h3>Customers (<span id="customerCount">0</span>)</h3>
           <div class="table-actions">
-            <button class="topbar-btn btn-ghost" id="retrySrBtn" onclick="retryFailedShiprocket()">Retry Failed Shiprocket</button>
             <input class="search-input" placeholder="Search customers..." oninput="searchCustomers(this.value)"/>
           </div>
         </div>
@@ -330,8 +329,8 @@
         <div class="table-card">
           <div class="table-header"><h3>API Configuration</h3></div>
           <div style="padding:1.5rem">
-            <div class="form-group"><label>Backend API URL</label><input type="text" id="set-api" value="https://e-commerce-1-m0mc.onrender.com/api"/></div>
-            <div class="form-group"><label>Razorpay Key ID</label><input type="text" id="set-rzp" value="rzp_test_SgoJAptrv9wz1j"/></div>
+            <div class="form-group"><label>Active Backend API URL</label><input type="text" id="set-api" readonly/></div>
+            <div class="form-group"><label>Razorpay Mode &amp; Public Key ID</label><input type="text" id="set-rzp" readonly placeholder="Loaded from /api/config"/></div>
             <button class="topbar-btn btn-success" onclick="testAPI()">Test Connection</button>
           </div>
         </div>

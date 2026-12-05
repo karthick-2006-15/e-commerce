@@ -79,24 +79,58 @@ orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
   }
 });
 
-// ── MY ORDERS (Confirmed / Paid Orders Only) ──────────────────
+function sanitizeOrderListItem(o) {
+  if (!o || !Array.isArray(o.items)) return o;
+  return {
+    ...o,
+    items: o.items.map(i => (
+      typeof i.image === 'string' && i.image.startsWith('data:image/')
+        ? { ...i, image: '' }
+        : i
+    )),
+  };
+}
+
+// ── MY ORDERS (Confirmed / Paid Orders Only, Paginated) ───────
 orderRouter.get('/my-orders', auth, requireDb, async (req, res) => {
   try {
-    const orders = await Order.find({
-      userId: req.user.id,
-      status: { $ne: 'pending' },
-    }).sort({ createdAt: -1 });
-    res.json({ success: true, orders });
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+    const filter = { userId: req.user.id, status: { $ne: 'pending' } };
+
+    const [rawOrders, total] = await Promise.all([
+      Order.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Order.countDocuments(filter),
+    ]);
+    const orders = rawOrders.map(sanitizeOrderListItem);
+    res.json({
+      success: true,
+      orders,
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// ── ALL ORDERS — Admin (Confirmed / Paid Orders Only) ─────────
+// ── ALL ORDERS — Admin (Confirmed / Paid Orders Only, Paginated) ──
 orderRouter.get('/all', auth, isAdmin, requireDb, async (req, res) => {
   try {
-    const orders = await Order.find({ status: { $ne: 'pending' } }).sort({ createdAt: -1 });
-    res.json({ orders });
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+    const filter = { status: { $ne: 'pending' } };
+
+    const [rawOrders, total] = await Promise.all([
+      Order.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Order.countDocuments(filter),
+    ]);
+    const orders = rawOrders.map(sanitizeOrderListItem);
+    res.json({
+      orders,
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

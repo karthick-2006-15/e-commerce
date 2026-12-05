@@ -20,12 +20,8 @@ let CATEGORIES = [];
 
 
 
-const REVIEWS = [
-  { stars: "★★★★★", text: "The Banana Chips are incredibly fresh and crispy! Just the right amount of salt, cooked in pure coconut oil. Tastes just like home.", initials: "PK", name: "Priya K.", location: "Chennai" },
-  { stars: "★★★★★", text: "I've ordered their signature mixture several times. The quality is consistently excellent, and the packaging ensures nothing gets crushed during delivery.", initials: "RA", name: "Rahul A.", location: "Bangalore" },
-  { stars: "★★★★★", text: "The Mysore Pak melts in your mouth! You can really taste the pure ghee. Swamy Bakery is now my go-to place for all festive sweets.", initials: "SM", name: "Sneha M.", location: "Coimbatore" },
-  { stars: "★★★★☆", text: "Very prompt delivery and great customer service. The combo gift packs are perfect for Diwali gifting. Highly recommended!", initials: "VT", name: "Varun T.", location: "Madurai" }
-];
+// Genuine customer reviews only (populated when verified reviews exist; no fabricated testimonials)
+const REVIEWS = [];
 
 // ============================================================
 // STATE

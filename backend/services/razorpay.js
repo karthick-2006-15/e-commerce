@@ -41,6 +41,9 @@ function getRazorpayConfig() {
   if (mode === 'live' && keyId && !keyId.startsWith('rzp_live_')) {
     throw new Error('RAZORPAY_MODE is live but Key ID is not a live key (rzp_live_...)');
   }
+  if (mode === 'test' && keyId && keyId.startsWith('rzp_live_') && process.env.NODE_ENV === 'production') {
+    throw new Error('RAZORPAY_MODE is test in production but Key ID is a live key (rzp_live_...); align RAZORPAY_MODE and credentials');
+  }
 
   return { mode, keyId, keySecret, webhookSecret };
 }

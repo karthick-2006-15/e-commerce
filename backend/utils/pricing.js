@@ -1,5 +1,6 @@
 const Product = require('../models/Product');
 const Coupon  = require('../models/Coupon');
+const { sanitizeOrderItemImage } = require('./imageStorage');
 
 const VALID_WEIGHTS = new Set([250, 500, 750, 1000]);
 
@@ -101,7 +102,7 @@ async function calculateOrderTotals(items, couponCode) {
       price:  unitPrice,
       qty,
       weight: weightGrams >= 1000 ? `${weightGrams / 1000}kg` : `${weightGrams}g`,
-      image:  product.image || '',
+      image:  sanitizeOrderItemImage(product.image),
     });
   }
 

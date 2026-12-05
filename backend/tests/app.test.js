@@ -1422,3 +1422,173 @@ describe('Automated Payment Reconciliation System Tests', () => {
     }
   });
 });
+
+describe('Production Remediation, Caching, Pagination, Compression & Security Tests', () => {
+  const mongoose = require('mongoose');
+  const fs = require('fs');
+  const path = require('path');
+  const Order = require('../models/Order');
+  const Product = require('../models/Product');
+  const User = require('../models/User');
+  const StoreSettings = require('../models/StoreSettings');
+  const { invalidateCache } = require('../utils/cache');
+  const { sanitizeOrderItemImage, persistImageIfBase64 } = require('../utils/imageStorage');
+
+  let sServer;
+  let sBaseUrl;
+
+  function sReq(method, p, body = null, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(p, sBaseUrl);
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        url,
+        {
+          method,
+          headers: {
+            ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            let text = buf.toString('utf8');
+            let json = null;
+            try { json = JSON.parse(text); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, body: json, text, bytes: buf.length });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  }
+
+  before(async () => {
+    await new Promise((resolve) => {
+      sServer = app.listen(0, () => {
+        sBaseUrl = `http://127.0.0.1:${sServer.address().port}`;
+        resolve();
+      });
+    });
+    if (mongoose.connection.readyState !== 1 && process.env.MONGO_URI) {
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 }).catch(() => {});
+    }
+  });
+
+  after(async () => {
+    await new Promise((resolve) => sServer.close(resolve));
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close().catch(() => {});
+    }
+  });
+
+  it('enforces Content-Security-Policy and gzip HTTP compression', async () => {
+    const res = await sReq('GET', '/index.html', null, { 'Accept-Encoding': 'gzip' });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['content-encoding'], 'gzip', 'Compressible HTML must be gzip-encoded');
+    assert.ok(res.headers['content-security-policy'], 'CSP header must be enabled');
+    assert.match(res.headers['content-security-policy'], /checkout\.razorpay\.com/);
+    assert.match(res.headers['content-security-policy'], /object-src 'none'/);
+  });
+
+  it('rejects RAZORPAY_MODE=test with rzp_live_ key when NODE_ENV=production', () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevMode = process.env.RAZORPAY_MODE;
+    const prevTestKey = process.env.RAZORPAY_TEST_KEY_ID;
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.RAZORPAY_MODE = 'test';
+      process.env.RAZORPAY_TEST_KEY_ID = 'rzp_live_mismatch123';
+      assert.throws(() => getRazorpayConfig(), /align RAZORPAY_MODE/);
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+      if (prevMode === undefined) delete process.env.RAZORPAY_MODE; else process.env.RAZORPAY_MODE = prevMode;
+      if (prevTestKey === undefined) delete process.env.RAZORPAY_TEST_KEY_ID; else process.env.RAZORPAY_TEST_KEY_ID = prevTestKey;
+    }
+  });
+
+  it('strips base64 images from order items and persists uploaded base64 product images to static assets', () => {
+    assert.equal(sanitizeOrderItemImage('data:image/png;base64,iVBORw0KGgo='), '');
+    assert.equal(sanitizeOrderItemImage('/assets/products/test.webp'), '/assets/products/test.webp');
+
+    // 1x1 transparent PNG
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const url = persistImageIfBase64(tinyPng, 'unit-test-pixel');
+    assert.match(url, /^\/assets\/products\/unit-test-pixel-[a-f0-9]+\.png$/);
+    const diskPath = path.join(__dirname, '../../frontend', url.replace(/^\//, ''));
+    assert.ok(fs.existsSync(diskPath));
+    fs.unlinkSync(diskPath);
+  });
+
+  it('verifies product/order/user pagination, catalog cache hit & invalidation, settings persistence, and Order IXSCAN index usage', async (t) => {
+    if (mongoose.connection.readyState !== 1) {
+      t.skip('MongoDB not connected in test environment');
+      return;
+    }
+
+    const adminTok = jwt.sign({ id: '507f1f77bcf86cd799439012', email: 'admin@example.com', role: 'admin' }, process.env.JWT_SECRET);
+    const userTok = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'user@example.com', role: 'user' }, process.env.JWT_SECRET);
+
+    // Ensure indexes are built on Order & Product
+    await Promise.all([Order.syncIndexes(), Product.syncIndexes()]);
+
+    // 1. Product pagination + cache MISS -> HIT -> invalidate -> MISS
+    invalidateCache('products');
+    const p1 = await sReq('GET', '/api/products?page=1&limit=2');
+    assert.equal(p1.status, 200);
+    assert.equal(p1.headers['x-cache'], 'MISS');
+    assert.ok(p1.body.pagination && p1.body.pagination.limit === 2 && p1.body.pagination.page === 1);
+    assert.ok(p1.body.products.length <= 2);
+
+    const p2 = await sReq('GET', '/api/products?page=1&limit=2');
+    assert.equal(p2.status, 200);
+    assert.equal(p2.headers['x-cache'], 'HIT');
+
+    invalidateCache('products');
+    const p3 = await sReq('GET', '/api/products?page=1&limit=2');
+    assert.equal(p3.headers['x-cache'], 'MISS');
+
+    // 2. Orders & Users pagination
+    const ordPage = await sReq('GET', '/api/orders/all?page=1&limit=5', null, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(ordPage.status, 200);
+    assert.ok(ordPage.body.pagination && ordPage.body.pagination.limit === 5);
+    assert.ok(ordPage.body.orders.length <= 5);
+
+    const usrPage = await sReq('GET', '/api/users?page=1&limit=5', null, { Authorization: `Bearer ${adminTok}` });
+    assert.equal(usrPage.status, 200);
+    assert.ok(usrPage.body.pagination && usrPage.body.pagination.limit === 5);
+
+    // 3. StoreSettings RBAC & MongoDB persistence
+    const noAuthSet = await sReq('PUT', '/api/settings', { storeName: 'Hacked' });
+    assert.equal(noAuthSet.status, 401);
+    const userSet = await sReq('PUT', '/api/settings', { storeName: 'Hacked' }, { Authorization: `Bearer ${userTok}` });
+    assert.equal(userSet.status, 403);
+
+    const prevSettings = await StoreSettings.findOne({ key: 'default' }).lean();
+    try {
+      const saveRes = await sReq('PUT', '/api/settings', { storeName: 'Swamy Bakery', freeDeliveryAbove: 499, deliveryCharge: 49 }, { Authorization: `Bearer ${adminTok}` });
+      assert.equal(saveRes.status, 200);
+      assert.equal(saveRes.body.settings.storeName, 'Swamy Bakery');
+
+      const getRes = await sReq('GET', '/api/settings');
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.body.settings.storeName, 'Swamy Bakery');
+    } finally {
+      if (!prevSettings) {
+        await StoreSettings.deleteOne({ key: 'default' }).catch(() => {});
+      }
+    }
+
+    // 4. Verify MongoDB explain() uses IXSCAN on Order { userId, createdAt }
+    const explain = await Order.find({ userId: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'), status: { $ne: 'pending' } })
+      .sort({ createdAt: -1 })
+      .explain('executionStats');
+    const planStr = JSON.stringify(explain.queryPlanner || explain);
+    assert.ok(planStr.includes('IXSCAN'), 'Order query by userId + createdAt must use IXSCAN');
+  });
+});

@@ -5,6 +5,7 @@ const mongoose  = require('mongoose');
 const morgan    = require('morgan');
 const path      = require('path');
 const helmet    = require('helmet');
+const compression = require('compression');
 const mongoSanitize = require('express-mongo-sanitize');
 const { globalApiLimiter, authLimiter, checkoutLimiter, passwordResetLimiter } = require('./middleware/rateLimiters');
 
@@ -15,11 +16,33 @@ const PORT = process.env.PORT || 5000;
 app.set('trust proxy', 1);
 
 // ─── Middleware ───────────────────────────────────────────────
-app.use(helmet({ 
-  contentSecurityPolicy: false,
+app.use(compression({
+  threshold: 512,
+  filter: (req, res) => {
+    const type = res.getHeader('Content-Type') || '';
+    if (/\b(image\/|audio\/|video\/|font\/woff2)/i.test(String(type))) return false;
+    return compression.filter(req, res);
+  },
+}));
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://checkout.razorpay.com", "https://unpkg.com"],
+      scriptSrcAttr: ["'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://unpkg.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com", "https://unpkg.com", "data:"],
+      imgSrc: ["'self'", "data:", "blob:", "https:"],
+      connectSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com", "https://lumberjack.razorpay.com", "https://nominatim.openstreetmap.org"],
+      frameSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com"],
+      objectSrc: ["'none'"],
+      upgradeInsecureRequests: process.env.NODE_ENV === 'production' ? [] : null,
+    },
+  },
   crossOriginOpenerPolicy: false,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
-})); // allow popups for Razorpay and Unsplash images
+}));
 
 const devOrigins = process.env.NODE_ENV === 'production'
   ? []
@@ -96,6 +119,7 @@ app.use('/api/payments',   require('./routes/payments'));
 app.use('/api/push',       require('./routes/push'));
 app.use('/api/security',   require('./routes/security'));
 app.use('/api/location',   require('./routes/location'));
+app.use('/api/settings',   require('./routes/settings'));
 
 // ─── DB Connection ────────────────────────────────────────────
 // Workaround for Windows/local setups where Node's c-ares resolver defaults to 127.0.0.1
@@ -126,7 +150,7 @@ async function connectDB() {
     await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 5000,
       heartbeatFrequencyMS: 10000,
-      maxPoolSize: 10,
+      maxPoolSize: 25,
     });
     console.log('✅ MongoDB connected');
     return true;
@@ -181,6 +205,7 @@ app.get('/api/config', (req, res) => {
   try {
     const { getRazorpayConfig } = require('./services/razorpay');
     const { keyId, mode } = getRazorpayConfig();
+    res.set('Cache-Control', 'public, max-age=30');
     res.json({ success: true, razorpayKeyId: keyId, razorpayMode: mode });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
