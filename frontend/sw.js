@@ -1,4 +1,4 @@
-const CACHE_NAME = 'swamy-bakery-v6';
+const CACHE_NAME = 'swamy-bakery-v7';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -30,6 +30,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== 'GET' ||
+    url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/admin')
   ) {
