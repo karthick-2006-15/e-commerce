@@ -145,19 +145,72 @@ userRouter.post('/login', async (req, res) => {
   }
 });
 
+const EMPTY_PASSWORD_RESET = {
+  otpHash: null,
+  otpExpiresAt: null,
+  otpAttempts: 0,
+  otpSentAt: null,
+  resetTokenHash: null,
+  resetTokenExpiresAt: null,
+};
+
+function isTransientDbError(err) {
+  const name = String(err?.name || '');
+  return (
+    name === 'MongoNetworkError' ||
+    name === 'MongoServerSelectionError' ||
+    name === 'MongooseServerSelectionError' ||
+    name === 'MongoNotConnectedError'
+  );
+}
+
+function getOrCreateRequestId(req, res) {
+  const existing = res.getHeader('X-Request-Id') || req.headers['x-request-id'];
+  const id = (typeof existing === 'string' && existing.trim()) ? existing.trim() : crypto.randomUUID();
+  res.setHeader('X-Request-Id', id);
+  return id;
+}
+
+function redactRecoveryLogText(text) {
+  let out = String(text || '');
+  for (const envKey of ['SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI']) {
+    const val = process.env[envKey];
+    if (val && val.length >= 4) {
+      out = out.split(val).join('[REDACTED]');
+    }
+  }
+  return out
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .replace(/\b\d{6}\b/g, '[REDACTED_OTP]')
+    .replace(/(AUTH\s+(?:PLAIN|LOGIN)\s+)[^\s\r\n]+/gi, '$1[REDACTED]');
+}
+
+function logAuthRecoveryError(stage, requestId, err) {
+  const payload = {
+    requestId,
+    stage,
+    errorName: err?.name || 'Error',
+    errorCode: err?.code || null,
+    message: redactRecoveryLogText(err?.message || 'Unexpected error'),
+    stack: err?.stack ? redactRecoveryLogText(err.stack) : null,
+  };
+  console.error('[auth:recovery:error]', JSON.stringify(payload));
+}
+
 // ── FORGOT PASSWORD (Request 6-digit OTP) ────────────────────
 userRouter.post('/forgot-password', requireDb, async (req, res) => {
+  const requestId = getOrCreateRequestId(req, res);
   try {
     const rawEmail = req.body?.email;
     if (!rawEmail || typeof rawEmail !== 'string' || !EMAIL_RE.test(rawEmail.trim().toLowerCase())) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid email address' });
+      return res.status(400).json({ success: false, requestId, message: 'Please provide a valid email address' });
     }
     const cleanEmail = rawEmail.trim().toLowerCase();
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).lean();
 
     // Generic response for unregistered emails (prevents account enumeration)
     if (!user) {
-      return res.json({ success: true, message: GENERIC_FORGOT_MSG });
+      return res.json({ success: true, requestId, message: GENERIC_FORGOT_MSG });
     }
 
     const now = Date.now();
@@ -166,13 +219,14 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
       const retryAfterSeconds = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - lastSent)) / 1000);
       return res.status(429).json({
         success: false,
+        requestId,
         retryAfterSeconds,
         message: `Please wait ${retryAfterSeconds} seconds before requesting a new code.`,
       });
     }
 
     const otp = String(crypto.randomInt(100000, 1000000));
-    user.passwordReset = {
+    const nextResetState = {
       otpHash:             hashSecret(`${cleanEmail}:${otp}`),
       otpExpiresAt:        new Date(now + OTP_EXPIRY_MS),
       otpAttempts:         0,
@@ -180,7 +234,7 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
       resetTokenHash:      null,
       resetTokenExpiresAt: null,
     };
-    await user.save();
+    await User.updateOne({ _id: user._id }, { $set: { passwordReset: nextResetState } });
 
     const mailRes = await sendPasswordResetOtpEmail({
       to: user.email,
@@ -190,25 +244,36 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
     });
 
     if (!mailRes.sent) {
-      user.passwordReset = {
-        otpHash: null, otpExpiresAt: null, otpAttempts: 0, otpSentAt: null,
-        resetTokenHash: null, resetTokenExpiresAt: null,
-      };
-      await user.save();
+      console.warn('[auth:forgot-password]', JSON.stringify({
+        requestId,
+        event: 'otp_email_failed',
+        errorCode: mailRes.errorCode || 'SMTP_ERROR',
+      }));
+      await User.updateOne({ _id: user._id }, { $set: { passwordReset: { ...EMPTY_PASSWORD_RESET } } });
       return res.status(503).json({
         success: false,
+        requestId,
         message: 'Email delivery service is temporarily unavailable. Please try again shortly or contact support.',
       });
     }
 
-    res.json({ success: true, message: GENERIC_FORGOT_MSG, cooldownSeconds: 60 });
+    res.json({ success: true, requestId, message: GENERIC_FORGOT_MSG, cooldownSeconds: 60 });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Could not process password recovery request' });
+    logAuthRecoveryError('forgot-password', requestId, err);
+    if (isTransientDbError(err)) {
+      return res.status(503).json({
+        success: false,
+        requestId,
+        message: 'Database service temporarily unavailable. Please try again shortly.',
+      });
+    }
+    res.status(500).json({ success: false, requestId, message: 'Could not process password recovery request' });
   }
 });
 
 // ── VERIFY RESET OTP ──────────────────────────────────────────
 userRouter.post('/verify-reset-otp', requireDb, async (req, res) => {
+  const requestId = getOrCreateRequestId(req, res);
   try {
     const rawEmail = req.body?.email;
     const rawOtp = req.body?.otp;
@@ -221,34 +286,37 @@ userRouter.post('/verify-reset-otp', requireDb, async (req, res) => {
     }
 
     const cleanEmail = rawEmail.trim().toLowerCase();
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).lean();
     if (!user || !user.passwordReset?.otpHash || !user.passwordReset?.otpExpiresAt) {
       return res.status(400).json({ success: false, message: 'Invalid or expired verification code' });
     }
 
     if (new Date(user.passwordReset.otpExpiresAt).getTime() < Date.now()) {
-      user.passwordReset.otpHash = null;
-      user.passwordReset.otpExpiresAt = null;
-      await user.save();
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { 'passwordReset.otpHash': null, 'passwordReset.otpExpiresAt': null } }
+      );
       return res.status(400).json({ success: false, message: 'Verification code has expired. Please request a new code.' });
     }
 
     if ((user.passwordReset.otpAttempts || 0) >= OTP_MAX_ATTEMPTS) {
-      user.passwordReset.otpHash = null;
-      user.passwordReset.otpExpiresAt = null;
-      await user.save();
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { 'passwordReset.otpHash': null, 'passwordReset.otpExpiresAt': null } }
+      );
       return res.status(429).json({ success: false, message: 'Too many failed attempts. Please request a new code.' });
     }
 
     const expectedHash = hashSecret(`${cleanEmail}:${cleanOtp}`);
     if (!timingSafeHexEqual(user.passwordReset.otpHash, expectedHash)) {
-      user.passwordReset.otpAttempts = (user.passwordReset.otpAttempts || 0) + 1;
-      const exhausted = user.passwordReset.otpAttempts >= OTP_MAX_ATTEMPTS;
+      const nextAttempts = (user.passwordReset.otpAttempts || 0) + 1;
+      const exhausted = nextAttempts >= OTP_MAX_ATTEMPTS;
+      const updateSet = { 'passwordReset.otpAttempts': nextAttempts };
       if (exhausted) {
-        user.passwordReset.otpHash = null;
-        user.passwordReset.otpExpiresAt = null;
+        updateSet['passwordReset.otpHash'] = null;
+        updateSet['passwordReset.otpExpiresAt'] = null;
       }
-      await user.save();
+      await User.updateOne({ _id: user._id }, { $set: updateSet });
       return res.status(exhausted ? 429 : 400).json({
         success: false,
         message: exhausted
@@ -259,21 +327,36 @@ userRouter.post('/verify-reset-otp', requireDb, async (req, res) => {
 
     // OTP verified — issue single-use reset token and clear OTP immediately
     const resetToken = crypto.randomBytes(32).toString('hex');
-    user.passwordReset.otpHash = null;
-    user.passwordReset.otpExpiresAt = null;
-    user.passwordReset.otpAttempts = 0;
-    user.passwordReset.resetTokenHash = hashSecret(`${cleanEmail}:${resetToken}`);
-    user.passwordReset.resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRY_MS);
-    await user.save();
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          'passwordReset.otpHash': null,
+          'passwordReset.otpExpiresAt': null,
+          'passwordReset.otpAttempts': 0,
+          'passwordReset.resetTokenHash': hashSecret(`${cleanEmail}:${resetToken}`),
+          'passwordReset.resetTokenExpiresAt': new Date(Date.now() + RESET_TOKEN_EXPIRY_MS),
+        },
+      }
+    );
 
     res.json({ success: true, resetToken, message: 'Verification code confirmed. You may now set a new password.' });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Could not verify code' });
+    logAuthRecoveryError('verify-reset-otp', requestId, err);
+    if (isTransientDbError(err)) {
+      return res.status(503).json({
+        success: false,
+        requestId,
+        message: 'Database service temporarily unavailable. Please try again shortly.',
+      });
+    }
+    res.status(500).json({ success: false, requestId, message: 'Could not verify code' });
   }
 });
 
 // ── RESET PASSWORD ────────────────────────────────────────────
 userRouter.post('/reset-password', requireDb, async (req, res) => {
+  const requestId = getOrCreateRequestId(req, res);
   try {
     const { email, resetToken, newPassword, confirmPassword } = req.body || {};
     if (!email || typeof email !== 'string' || !EMAIL_RE.test(email.trim().toLowerCase())) {
@@ -291,14 +374,15 @@ userRouter.post('/reset-password', requireDb, async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).lean();
     if (!user || !user.passwordReset?.resetTokenHash || !user.passwordReset?.resetTokenExpiresAt) {
       return res.status(400).json({ success: false, message: 'Invalid or expired reset session. Please request a new code.' });
     }
     if (new Date(user.passwordReset.resetTokenExpiresAt).getTime() < Date.now()) {
-      user.passwordReset.resetTokenHash = null;
-      user.passwordReset.resetTokenExpiresAt = null;
-      await user.save();
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { 'passwordReset.resetTokenHash': null, 'passwordReset.resetTokenExpiresAt': null } }
+      );
       return res.status(400).json({ success: false, message: 'Reset session expired. Please request a new code.' });
     }
 
@@ -312,20 +396,32 @@ userRouter.post('/reset-password', requireDb, async (req, res) => {
       return res.status(400).json({ success: false, message: 'New password must be different from your current password' });
     }
 
-    user.password = await bcrypt.hash(String(newPassword), 12);
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    user.passwordChangedAt = new Date();
-    user.mustChangePassword = false;
-    user.passwordReset = {
-      otpHash: null, otpExpiresAt: null, otpAttempts: 0, otpSentAt: null,
-      resetTokenHash: null, resetTokenExpiresAt: null,
-    };
-    await user.save();
+    const newHashedPassword = await bcrypt.hash(String(newPassword), 12);
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          password: newHashedPassword,
+          passwordChangedAt: new Date(),
+          mustChangePassword: false,
+          passwordReset: { ...EMPTY_PASSWORD_RESET },
+        },
+        $inc: { tokenVersion: 1 },
+      }
+    );
 
     sendPasswordChangedEmail({ to: user.email, name: user.name, action: 'reset' }).catch(() => {});
     res.json({ success: true, message: 'Password reset successfully. Please log in with your new password.' });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Could not reset password' });
+    logAuthRecoveryError('reset-password', requestId, err);
+    if (isTransientDbError(err)) {
+      return res.status(503).json({
+        success: false,
+        requestId,
+        message: 'Database service temporarily unavailable. Please try again shortly.',
+      });
+    }
+    res.status(500).json({ success: false, requestId, message: 'Could not reset password' });
   }
 });
 

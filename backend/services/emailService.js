@@ -83,14 +83,28 @@ function normalizeEmailFrom(rawFrom, fallbackUser) {
   return cleaned;
 }
 
+function normalizeSmtpPassword(rawPass, host) {
+  const cleaned = cleanEnv(rawPass);
+  if (!cleaned) return '';
+  // Google displays 16-char App Passwords with 4-char spacing ("abcd efgh ijkl mnop")
+  if (/^smtp\.gmail\.com$|^smtp\.googlemail\.com$/i.test(String(host || '').trim())) {
+    if (/^[a-z]{4}(\s+[a-z]{4}){3}$/i.test(cleaned)) {
+      return cleaned.replace(/\s+/g, '');
+    }
+  }
+  return cleaned;
+}
+
 function getSmtpConfig() {
   const host = cleanEnv(process.env.SMTP_HOST);
   const rawPort = Number(cleanEnv(process.env.SMTP_PORT) || 587);
   const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 587;
   const secure = parseBoolEnv(process.env.SMTP_SECURE, port === 465);
   const user = cleanEnv(process.env.SMTP_USER);
-  const pass = cleanEnv(process.env.SMTP_PASSWORD);
+  const pass = normalizeSmtpPassword(process.env.SMTP_PASSWORD, host);
   const from = normalizeEmailFrom(process.env.EMAIL_FROM, user);
+  const isLocalHost = ['127.0.0.1', 'localhost', '::1'].includes(host.toLowerCase());
+  const requireTLS = !secure && port === 587 && !isLocalHost;
   const connectionTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_CONNECTION_TIMEOUT_MS)) || 10000);
   const greetingTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_GREETING_TIMEOUT_MS)) || 10000);
   const socketTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_SOCKET_TIMEOUT_MS)) || 15000);
@@ -99,6 +113,7 @@ function getSmtpConfig() {
     host,
     port,
     secure,
+    requireTLS,
     user,
     pass,
     from,
@@ -195,6 +210,7 @@ function createTransporter(cfg = getSmtpConfig()) {
     host: cfg.host,
     port: cfg.port,
     secure: cfg.secure,
+    ...(cfg.requireTLS ? { requireTLS: true } : {}),
     auth: {
       user: cfg.user,
       pass: cfg.pass,

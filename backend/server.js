@@ -1,4 +1,5 @@
 const fs        = require('fs');
+const crypto    = require('crypto');
 const express   = require('express');
 const cors      = require('cors');
 const dotenv    = require('dotenv');
@@ -79,17 +80,31 @@ const devOrigins = process.env.NODE_ENV === 'production'
 const allowedOrigins = [
   ...(process.env.ALLOWED_ORIGINS || 'http://localhost:5000,http://127.0.0.1:5000,https://swamybakery.in,https://www.swamybakery.in')
     .split(',')
-    .map(o => o.trim())
+    .map(o => o.trim().replace(/\/+$/, ''))
     .filter(Boolean),
   ...devOrigins,
-  ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL.trim()] : []),
+  ...[process.env.RENDER_EXTERNAL_URL, process.env.FLARELAX_URL, process.env.APP_URL, process.env.PUBLIC_URL]
+    .filter(Boolean)
+    .map(o => String(o).trim().replace(/\/+$/, '')),
 ];
-app.use(cors({
-  origin: (origin, cb) => {
-    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-    return cb(new Error('Not allowed by CORS'));
-  },
-  exposedHeaders: ['X-Request-Id'],
+app.use(cors((req, cb) => {
+  const rawOrigin = req.headers.origin;
+  if (!rawOrigin) {
+    return cb(null, { origin: true, exposedHeaders: ['X-Request-Id'] });
+  }
+  const cleanOrigin = String(rawOrigin).trim().replace(/\/+$/, '');
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const reqProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+  const isSameOrigin = Boolean(reqHost) && (
+    cleanOrigin.toLowerCase() === `${reqProto}://${reqHost}` ||
+    cleanOrigin.toLowerCase() === `https://${reqHost}`
+  );
+  if (isSameOrigin || allowedOrigins.includes(cleanOrigin)) {
+    return cb(null, { origin: true, exposedHeaders: ['X-Request-Id'] });
+  }
+  const corsErr = new Error('Not allowed by CORS');
+  corsErr.statusCode = 403;
+  return cb(corsErr);
 }));
 app.use(express.json({
   limit: '5mb',
@@ -296,13 +311,43 @@ app.use((req, res) => {
 });
 
 // ─── Global Error Handler ─────────────────────────────────────
+function redactSensitiveLogText(text) {
+  let out = String(text || '');
+  for (const envKey of ['SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI', 'RAZORPAY_KEY_SECRET', 'SHIPROCKET_PASSWORD']) {
+    const val = process.env[envKey];
+    if (val && val.length >= 4) {
+      out = out.split(val).join('[REDACTED]');
+    }
+  }
+  return out
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .replace(/\b\d{6}\b/g, '[REDACTED_OTP]')
+    .replace(/(AUTH\s+(?:PLAIN|LOGIN)\s+)[^\s\r\n]+/gi, '$1[REDACTED]');
+}
+
 app.use((err, req, res, next) => {
-  console.error(err.message);
+  const existingId = res.getHeader('X-Request-Id') || req.headers['x-request-id'];
+  const requestId = (typeof existingId === 'string' && existingId.trim()) ? existingId.trim() : crypto.randomUUID();
+  res.setHeader('X-Request-Id', requestId);
+
   const status = err.statusCode || 500;
+  const safeMsg = redactSensitiveLogText(err?.message || 'Internal server error');
+  const logEntry = {
+    requestId,
+    method: req.method,
+    path: req.originalUrl || req.path,
+    status,
+    errorName: err?.name || 'Error',
+    errorCode: err?.code || null,
+    message: safeMsg,
+    ...(status >= 500 && err?.stack ? { stack: redactSensitiveLogText(err.stack) } : {}),
+  };
+  console.error('[server:error]', JSON.stringify(logEntry));
+
   const message = process.env.NODE_ENV === 'production' && status >= 500
     ? 'Internal server error'
     : (err.message || 'Internal server error');
-  res.status(status).json({ success: false, message });
+  res.status(status).json({ success: false, requestId, message });
 });
 
 process.on('unhandledRejection', (err) => {

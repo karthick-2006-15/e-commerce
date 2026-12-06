@@ -244,7 +244,7 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     });
 
     // Save originals
-    originals.User = { findOne: User.findOne, findById: User.findById, create: User.create };
+    originals.User = { findOne: User.findOne, findById: User.findById, create: User.create, updateOne: User.updateOne };
     originals.Order = {
       findOne: Order.findOne,
       findById: Order.findById,
@@ -274,6 +274,35 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
       return makeLeanWrap(found);
     };
     User.create = async (data) => makeUserInstance(data);
+    User.updateOne = async (filter, update) => {
+      const target = [...memUsers.values()].find((u) =>
+        (filter._id && String(u._id) === String(filter._id)) ||
+        (filter.email && u.email === String(filter.email).toLowerCase())
+      );
+      if (!target) return { matchedCount: 0, modifiedCount: 0 };
+      if (update.$set) {
+        for (const [key, val] of Object.entries(update.$set)) {
+          if (key.includes('.')) {
+            const parts = key.split('.');
+            let cur = target;
+            for (let i = 0; i < parts.length - 1; i++) {
+              cur[parts[i]] = cur[parts[i]] || {};
+              cur = cur[parts[i]];
+            }
+            cur[parts[parts.length - 1]] = val;
+          } else {
+            target[key] = val;
+          }
+        }
+      }
+      if (update.$inc) {
+        for (const [key, delta] of Object.entries(update.$inc)) {
+          target[key] = (Number(target[key]) || 0) + Number(delta);
+        }
+      }
+      memUsers.set(target.email, target);
+      return { matchedCount: 1, modifiedCount: 1 };
+    };
 
     Order.findOne = (q) => {
       let found = null;
@@ -382,7 +411,10 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     emailService.resetEmailTransporter();
     setRazorpayClientForTest(null);
 
-    if (testServer) await new Promise((r) => testServer.close(r));
+    if (testServer) {
+      if (typeof testServer.closeAllConnections === 'function') testServer.closeAllConnections();
+      await new Promise((r) => testServer.close(r));
+    }
 
     for (const k of SMTP_ENV_KEYS) {
       if (savedEnv[k] === undefined) delete process.env[k];
@@ -422,7 +454,7 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     process.env.SMTP_PORT = '587';
     process.env.SMTP_SECURE = 'false';
     process.env.SMTP_USER = 'bakery@gmail.com';
-    process.env.SMTP_PASSWORD = 'app-password-16ch';
+    process.env.SMTP_PASSWORD = 'abcd efgh ijkl mnop';
     process.env.EMAIL_FROM = 'Swamy Bakery bakery@gmail.com';
 
     const cfg = emailService.getSmtpConfig();
@@ -430,6 +462,8 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.equal(cfg.host, 'smtp.gmail.com');
     assert.equal(cfg.port, 587);
     assert.equal(cfg.secure, false);
+    assert.equal(cfg.requireTLS, true);
+    assert.equal(cfg.pass, 'abcdefghijklmnop');
     assert.equal(cfg.from, 'Swamy Bakery <bakery@gmail.com>');
 
     process.env.SMTP_SECURE = 'true';
@@ -580,12 +614,32 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.match(unknownRes.body.message, /If an account exists/i);
     assert.equal(sent.length, 0);
 
-    // 2. SMTP failure clears OTP state and returns 503
-    emailService.setEmailTransportForTest(async () => ({ sent: false, errorCode: 'SMTP_AUTH_FAILED', error: 'SMTP down' }));
-    const failRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
-    assert.equal(failRes.status, 503);
-    assert.equal(memUsers.get(email).passwordReset.otpHash, null);
-    assert.equal(memUsers.get(email).passwordReset.otpSentAt, null);
+    // 2. SMTP authentication failure clears OTP state, returns 503 (never 500), and never leaks credentials or OTP
+    const capturedLogs = [];
+    const origWarn = console.warn;
+    const origErr = console.error;
+    console.warn = (...args) => capturedLogs.push(args.join(' '));
+    console.error = (...args) => capturedLogs.push(args.join(' '));
+    try {
+      emailService.setEmailTransportForTest(async () => ({ sent: false, errorCode: 'SMTP_AUTH_FAILED', error: 'SMTP auth failed' }));
+      const authFailRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+      assert.equal(authFailRes.status, 503);
+      assert.equal(memUsers.get(email).passwordReset.otpHash, null);
+      assert.equal(memUsers.get(email).passwordReset.otpSentAt, null);
+
+      // 2b. SMTP delivery timeout / connection failure also returns 503 and clears OTP state
+      emailService.setEmailTransportForTest(async () => ({ sent: false, errorCode: 'SMTP_TIMEOUT', error: 'SMTP server connection timed out.' }));
+      const deliveryFailRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+      assert.equal(deliveryFailRes.status, 503);
+      assert.equal(memUsers.get(email).passwordReset.otpHash, null);
+      assert.equal(memUsers.get(email).passwordReset.otpSentAt, null);
+
+      const logJoined = capturedLogs.join(' ');
+      assert.equal(logJoined.includes(email), false, 'User email must not leak in auth recovery logs');
+    } finally {
+      console.warn = origWarn;
+      console.error = origErr;
+    }
 
     // 3. Valid forgot-password sends 6-digit OTP and stores only hash
     emailService.setEmailTransportForTest(async (msg) => {
@@ -886,5 +940,106 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.equal(retryRes.sent, true);
     assert.equal(recovered.length, 1);
     assert.equal(memOrders.get(fin.order.orderId).notifiedStatuses.includes('email:confirmed'), true);
+  });
+
+  it('allows same-origin Flarelax Deploy POST /api/users/forgot-password and returns 403 (not 500) for disallowed cross-origin', async () => {
+    const savedMongo = process.env.MONGO_URI;
+    process.env.MONGO_URI = '';
+    const realApp = require('../server');
+    const srv = http.createServer(realApp);
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const flarelaxSameOrigin = await httpReq(
+        srv,
+        'POST',
+        '/api/users/forgot-password',
+        { email: 'unregistered@example.com' },
+        {
+          'X-Forwarded-Host': 'swamybakery.flarelax.app',
+          'X-Forwarded-Proto': 'https',
+          Origin: 'https://swamybakery.flarelax.app',
+        }
+      );
+      assert.equal(flarelaxSameOrigin.status, 200);
+      assert.match(flarelaxSameOrigin.body.message, /If an account exists/i);
+
+      const badCrossOrigin = await httpReq(
+        srv,
+        'POST',
+        '/api/users/forgot-password',
+        { email: 'unregistered@example.com' },
+        {
+          'X-Forwarded-Host': 'swamybakery.flarelax.app',
+          'X-Forwarded-Proto': 'https',
+          Origin: 'https://evil-attacker.example.com',
+        }
+      );
+      assert.equal(badCrossOrigin.status, 403);
+      assert.notEqual(badCrossOrigin.status, 500);
+      assert.ok(badCrossOrigin.body.requestId, 'Error response should include requestId');
+    } finally {
+      if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+      await new Promise((r) => srv.close(r));
+      process.env.MONGO_URI = savedMongo;
+    }
+  });
+
+  it('diagnostic SMTP verify succeeds with missing EMAIL_FROM and sends ZERO emails', async () => {
+    const mockSmtp = createMockSmtpServer();
+    const port = await mockSmtp.start();
+    try {
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = String(port);
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'swamybakery3@gmail.com';
+      process.env.SMTP_PASSWORD = 'diag-app-password-only';
+      delete process.env.EMAIL_FROM;
+      process.env.ALLOW_LIVE_SMTP_IN_TEST = 'true';
+
+      const cfg = emailService.getSmtpConfig();
+      assert.equal(cfg.configured, true);
+      assert.equal(cfg.from, 'Swamy Bakery <swamybakery3@gmail.com>');
+
+      const res = await emailService.verifySmtpConnection();
+      assert.equal(res.ok, true);
+      assert.equal(res.configured, true);
+      assert.equal(mockSmtp.received.length, 0, 'Diagnostic SMTP verify must NOT send any email');
+    } finally {
+      delete process.env.ALLOW_LIVE_SMTP_IN_TEST;
+      await mockSmtp.stop();
+    }
+  });
+
+  it('logs requestId and redacted stack on unexpected forgot-password errors without exposing secrets, emails, or OTPs', async () => {
+    const savedSecret = process.env.SMTP_PASSWORD;
+    process.env.SMTP_PASSWORD = 'TOP_SECRET_SMTP_PASS_99';
+    const prevUpdateOne = User.updateOne;
+    const captured = [];
+    const origErr = console.error;
+    console.error = (...args) => captured.push(args.join(' '));
+
+    try {
+      const email = 'leakcheck@example.com';
+      makeUserInstance({ name: 'LeakCheck', email, password: 'x' });
+      User.updateOne = async () => {
+        throw new Error('DB write failed for leakcheck@example.com otp=654321 secret=TOP_SECRET_SMTP_PASS_99');
+      };
+
+      const res = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+      assert.equal(res.status, 500);
+      assert.ok(res.body.requestId, 'HTTP 500 response must include requestId');
+
+      const joined = captured.join('\n');
+      assert.ok(joined.includes(res.body.requestId), 'Server error log must contain matching requestId');
+      assert.ok(joined.includes('"stack"'), 'Server error log must include redacted stack trace');
+      assert.equal(joined.includes('leakcheck@example.com'), false, 'Email must be redacted in logs');
+      assert.equal(joined.includes('654321'), false, '6-digit OTP must be redacted in logs');
+      assert.equal(joined.includes('TOP_SECRET_SMTP_PASS_99'), false, 'SMTP_PASSWORD must be redacted in logs');
+    } finally {
+      User.updateOne = prevUpdateOne;
+      console.error = origErr;
+      if (savedSecret === undefined) delete process.env.SMTP_PASSWORD;
+      else process.env.SMTP_PASSWORD = savedSecret;
+    }
   });
 });
