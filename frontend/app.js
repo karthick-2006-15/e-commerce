@@ -13,6 +13,20 @@ function resolveApiBase() {
   return window.location.origin + '/api';
 }
 const API_BASE = resolveApiBase();
+function resolveMediaUrl(url) {
+  if (!url) return '';
+  const s = String(url).trim();
+  if (/^https?:\/\//i.test(s) || s.startsWith('data:')) return s;
+  if (s.startsWith('/api/')) {
+    const apiOrigin = API_BASE.replace(/\/api\/?$/, '');
+    return apiOrigin ? `${apiOrigin}${s}` : s;
+  }
+  return s;
+}
+function productImgAlt(p) {
+  const custom = p && p.imageAlt ? String(p.imageAlt).trim() : '';
+  return safeSanitize(custom || `${(p && p.name) || 'Snack'} — Fresh Kanyakumari Snack | Swamy Bakery`);
+}
 let RAZORPAY_KEY = '';
 apiFetch('/config').then(data => { if(data.success && data.razorpayKeyId) RAZORPAY_KEY = data.razorpayKeyId.trim(); }).catch(()=>{});
 
@@ -343,7 +357,7 @@ function updateSeoForCategory(catMeta, products = []) {
           '@type': 'Product',
           name: p.name,
           description: p.description || desc,
-          image: p.image ? (p.image.startsWith('http') ? p.image : `${origin}${p.image.startsWith('/') ? '' : '/'}${p.image}`) : `${origin}/logo.png`,
+          image: p.image ? (resolveMediaUrl(p.image).startsWith('http') ? resolveMediaUrl(p.image) : `${origin}${p.image.startsWith('/') ? '' : '/'}${p.image}`) : `${origin}/logo.png`,
           brand: { '@type': 'Brand', name: 'Swamy Bakery' },
           category: internalName,
           offers: {
@@ -784,6 +798,7 @@ function syncProductCardUI(pid, grams) {
   const cards = document.querySelectorAll(`.product-card[data-product-id="${CSS.escape(key)}"]`);
 
   cards.forEach(card => {
+    card.dataset.selectedGrams = String(validGrams);
     const buttons = card.querySelectorAll('.weight-btn');
     buttons.forEach(b => {
       const isMatch = Number(b.dataset.grams) === validGrams;
@@ -815,16 +830,29 @@ function syncProductCardUI(pid, grams) {
   });
 }
 
-function selectCardWeight(pid, grams) {
+function selectCardWeight(pid, grams, btnEl = null) {
   const key = String(pid);
-  const validGrams = normalizeWeightGrams(grams);
+  const rawGrams = btnEl && btnEl.dataset && btnEl.dataset.grams ? Number(btnEl.dataset.grams) : grams;
+  const validGrams = normalizeWeightGrams(rawGrams);
   selectedProductWeight[key] = validGrams;
   syncProductCardUI(key, validGrams);
 }
 
-function addToCartWithWeight(pid, qty = 1) {
-  const grams = getSelectedProductWeight(pid);
-  addToCart(pid, qty, grams);
+function addToCartWithWeight(pid, qty = 1, triggerEl = null) {
+  const key = String(pid);
+  let grams = getSelectedProductWeight(key);
+  if (triggerEl && typeof triggerEl.closest === 'function') {
+    const card = triggerEl.closest('.product-card');
+    const activeBtn = card ? card.querySelector('.weight-btn.active[data-grams]') : null;
+    if (activeBtn && activeBtn.dataset.grams) {
+      grams = normalizeWeightGrams(activeBtn.dataset.grams);
+      selectedProductWeight[key] = grams;
+    } else if (card && card.dataset.selectedGrams) {
+      grams = normalizeWeightGrams(card.dataset.selectedGrams);
+      selectedProductWeight[key] = grams;
+    }
+  }
+  addToCart(key, qty, grams);
 }
 
 function productCard(p) {
@@ -849,11 +877,11 @@ function productCard(p) {
   const topBadge = p.badge ? safeSanitize(p.badge) : (off > 0 ? `${off}% OFF` : '');
 
   return `
-  <div class="product-card" data-product-id="${pid}">
+  <div class="product-card" data-product-id="${pid}" data-selected-grams="${selectedGrams}">
     <div class="product-card-img" onclick="openProduct('${pid}')">
       ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
       ${p.image
-        ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
+        ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
         : `<div class="img-fallback"><i class="ph ph-popcorn"></i></div>`}
       <div class="product-card-img-overlay"></div>
       <button type="button" class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
@@ -876,7 +904,7 @@ function productCard(p) {
           const isSel = w.grams === selectedGrams;
           return '<button type="button" class="weight-btn' + (isSel ? ' active' : '') + '"'
             + ' aria-pressed="' + (isSel ? 'true' : 'false') + '"'
-            + ' onclick="event.stopPropagation();selectCardWeight(\'' + pid + '\',' + w.grams + ')"'
+            + ' onclick="event.stopPropagation();selectCardWeight(\'' + pid + '\',' + w.grams + ',this)"'
             + ' data-grams="' + w.grams + '">' + w.label + '</button>';
         }).join('')}
       </div>
@@ -889,7 +917,7 @@ function productCard(p) {
           </div>
           ${savings > 0 ? `<div class="product-savings js-card-savings">Save ₹${savings}</div>` : ''}
         </div>
-        <button type="button" class="add-cart-btn js-card-add-btn" ${outOfStock ? 'disabled' : ''} onclick="event.stopPropagation();addToCartWithWeight('${pid}')">${outOfStock ? 'Sold Out' : '+ Add'}</button>
+        <button type="button" class="add-cart-btn js-card-add-btn" ${outOfStock ? 'disabled' : ''} onclick="event.stopPropagation();addToCartWithWeight('${pid}',1,this)">${outOfStock ? 'Sold Out' : '+ Add'}</button>
       </div>
     </div>
   </div>`;
@@ -1183,7 +1211,7 @@ async function openProduct(pid, opts = {}) {
     if (fallbackEl) fallbackEl.remove();
     if (p.image) {
       mainImg.style.display = 'block';
-      mainImg.src = p.image;
+      mainImg.src = resolveMediaUrl(p.image);
       mainImg.alt = p.imageAlt || `${p.name} — Fresh Kanyakumari Snack | Swamy Bakery`;
       mainImg.onerror = function() {
         this.style.display = 'none';
@@ -1378,7 +1406,7 @@ function injectProductSchema(p) {
     "@context": "https://schema.org/",
     "@type": "Product",
     "name": p.name,
-    "image": p.image || window.location.origin + "/assets/placeholder.jpg",
+    "image": p.image ? (resolveMediaUrl(p.image).startsWith('http') ? resolveMediaUrl(p.image) : window.location.origin + (p.image.startsWith('/') ? '' : '/') + p.image) : window.location.origin + "/logo.png",
     "description": p.description || "Freshly made snacks",
     "brand": { "@type": "Brand", "name": "Swamy Bakery" },
     "offers": {
@@ -1478,6 +1506,10 @@ function updateWishlistBadge() {
   wb.style.display = count > 0 ? 'flex' : 'none';
 }
 
+const FREE_DELIVERY_THRESHOLD = 999;
+const DELIVERY_CHARGE = 79;
+const COUPON_MIN_ORDER = 499;
+
 function getCartTotals() {
   let productSavings = 0;
   const subtotal = cart.reduce((s,c) => {
@@ -1489,11 +1521,27 @@ function getCartTotals() {
     }
     return s + (itemPrice * c.qty);
   }, 0);
-  const delivery = subtotal >= 499 ? 0 : 49;
-  const discount = appliedCoupon ? appliedCoupon.discount : 0;
-  const totalSavings = productSavings + discount + (delivery === 0 && subtotal > 0 ? 49 : 0);
+  // Delivery charge and coupon discount are calculated independently on items subtotal (matches backend pricing.js)
+  const delivery = subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_CHARGE;
+  let discount = 0;
+  let couponEligible = false;
+  let couponMinRequired = 0;
+  if (appliedCoupon) {
+    couponMinRequired = Number(appliedCoupon.min || 0);
+    couponEligible = couponMinRequired <= 0 || subtotal >= couponMinRequired;
+    if (couponEligible) {
+      if (appliedCoupon.type === 'percent' && appliedCoupon.value != null) {
+        discount = Math.round((subtotal * Number(appliedCoupon.value)) / 100);
+      } else if (appliedCoupon.type === 'flat' && appliedCoupon.value != null) {
+        discount = Math.min(Number(appliedCoupon.value), subtotal);
+      } else {
+        discount = Math.min(Number(appliedCoupon.discount || 0), subtotal);
+      }
+    }
+  }
+  const totalSavings = productSavings + discount + (delivery === 0 && subtotal > 0 ? DELIVERY_CHARGE : 0);
   const total    = Math.max(0, subtotal - discount) + delivery;
-  return { subtotal, delivery, discount, productSavings, totalSavings, total };
+  return { subtotal, delivery, discount, couponEligible, couponMinRequired, productSavings, totalSavings, total };
 }
 
 function renderCart() {
@@ -1511,14 +1559,14 @@ function renderCart() {
     }).catch(() => {});
     return;
   }
-  const { subtotal, delivery, discount, productSavings, totalSavings, total } = getCartTotals();
-  const freePct = Math.min(100, Math.round((subtotal / 499) * 100));
+  const { subtotal, delivery, discount, couponEligible, couponMinRequired, productSavings, totalSavings, total } = getCartTotals();
+  const freePct = Math.min(100, Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100));
   el.innerHTML = `
     <div class="cart-items">
       <div class="free-delivery-bar">
         ${delivery === 0
-          ? `<span><i class="ph-fill ph-check-circle" style="color:var(--color-success)"></i> You unlocked <strong>FREE Delivery</strong> (saved ₹49)!</span>`
-          : `<span>Add <strong>₹${499 - subtotal}</strong> more to unlock <strong>FREE Delivery</strong></span>`}
+          ? `<span><i class="ph-fill ph-check-circle" style="color:var(--color-success)"></i> You unlocked <strong>FREE Delivery</strong> (saved ₹${DELIVERY_CHARGE})!</span>`
+          : `<span>Add <strong>₹${FREE_DELIVERY_THRESHOLD - subtotal}</strong> more to unlock <strong>FREE Delivery</strong> (₹${DELIVERY_CHARGE} below ₹${FREE_DELIVERY_THRESHOLD})</span>`}
         <div class="free-delivery-track"><div class="free-delivery-fill" style="width:${freePct}%"></div></div>
       </div>
       <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1rem;padding-bottom:0.7rem;border-bottom:1px solid var(--cream2)">${cart.length} Item${cart.length>1?'s':''}</h3>
@@ -1527,7 +1575,7 @@ function renderCart() {
         if (!p) return '';
         return `<div class="cart-item">
           <div class="cart-item-img" onclick="openProduct('${p._id || p.id}')" style="cursor:pointer">
-            ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="display:flex;align-items:center;justify-content:center;font-size:2rem;width:100%;height:100%"><i class="ph ph-popcorn"></i></div>'}
+            ${p.image ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="display:flex;align-items:center;justify-content:center;font-size:2rem;width:100%;height:100%"><i class="ph ph-popcorn"></i></div>'}
           </div>
           <div class="cart-item-info">
             <div class="cart-item-name" onclick="openProduct('${p._id || p.id}')" style="cursor:pointer;text-transform:capitalize">${safeSanitize(p.name)}</div>
@@ -1548,6 +1596,7 @@ function renderCart() {
       <div class="summary-row"><span>Items Subtotal</span><span>₹${subtotal}</span></div>
       ${productSavings > 0 ? `<div class="summary-row" style="color:var(--color-success);font-weight:600"><span>Product Savings</span><span>−₹${productSavings}</span></div>` : ''}
       ${discount > 0 ? `<div class="summary-row" style="color:var(--color-success);font-weight:600"><span>Coupon (${safeSanitize(appliedCoupon.code)})</span><span>−₹${discount}</span></div>` : ''}
+      ${appliedCoupon && !couponEligible && couponMinRequired > 0 ? `<div style="font-size:0.78rem;color:#B45309;background:rgba(245,158,11,0.12);padding:6px 10px;border-radius:8px;margin-bottom:8px">Coupon <strong>${safeSanitize(appliedCoupon.code)}</strong> requires a minimum order of ₹${couponMinRequired} (add ₹${couponMinRequired - subtotal} more).</div>` : ''}
       <div class="summary-row"><span>Delivery Charges</span><span>${delivery===0?'<span style="color:var(--color-success);font-weight:700">FREE</span>':'₹'+delivery}</span></div>
       <div class="promo-input">
         <input type="text" id="promoInput" placeholder="Enter coupon code" value="${appliedCoupon ? safeSanitize(appliedCoupon.code) : ''}"/>
@@ -1605,7 +1654,13 @@ async function applyPromo() {
       showToast(`<i class="ph ph-x-circle"></i> ${data.message || 'Invalid or expired promo code'}`);
       return;
     }
-    appliedCoupon = { code: data.code, discount: data.discount };
+    appliedCoupon = {
+      code: data.code,
+      type: data.type || 'flat',
+      value: data.value !== undefined ? Number(data.value) : Number(data.discount || 0),
+      min: Number(data.min || 0),
+      discount: Number(data.discount || 0),
+    };
     showToast(`<i class="ph ph-check-circle"></i> ${data.code} applied! You save ₹${data.discount}`);
     renderCart();
   } catch {
@@ -1629,7 +1684,7 @@ async function loadActiveCouponBanner() {
     const label = c.type === 'percent' ? `${c.discount}% Off` : `₹${c.discount} Off`;
     const ann = document.getElementById('announcementBar');
     if (ann) {
-      ann.innerHTML = `<span><i class="ph ph-sparkle"></i> Use code <strong>${safeSanitize(c.code)}</strong> for ${label} · Free Delivery Above ₹499</span>`;
+      ann.innerHTML = `<span><i class="ph ph-sparkle"></i> Use code <strong>${safeSanitize(c.code)}</strong> for ${label}${c.min ? ` (min ₹${c.min})` : ''} · Free Delivery on Orders ₹${FREE_DELIVERY_THRESHOLD}+</span>`;
     }
     const banner = document.getElementById('ctaBanner');
     if (banner) {
@@ -1690,7 +1745,7 @@ function renderCheckout() {
   if (cart.length === 0) { navigate('shop'); return; }
   // Wake Render backend & MongoDB pool while customer reviews address/summary
   warmBackendForCheckout();
-  const { subtotal, delivery, discount, total } = getCartTotals();
+  const { subtotal, delivery, discount, couponEligible, couponMinRequired, total } = getCartTotals();
   const savedAddrs = getAllSavedAddresses();
   const sel = getSelectedDeliveryAddress();
   const defFirstName = sel?.name ? sel.name.split(' ')[0] : (authUser?.name?.split(' ')[0] || '');
@@ -1761,7 +1816,7 @@ function renderCheckout() {
         if (!p) return '';
         return `<div style="display:flex;gap:10px;align-items:center;margin-bottom:0.8rem">
           <div style="width:40px;height:40px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--cream2)">
-            ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.2rem"><i class="ph ph-popcorn"></i></div>'}
+            ${p.image ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" loading="lazy" onerror="handleImgFallback(this)" style="width:100%;height:100%;object-fit:cover"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.2rem"><i class="ph ph-popcorn"></i></div>'}
           </div>
           <div style="flex:1;min-width:0"><div style="font-size:0.88rem;font-weight:600;color:var(--brown);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${safeSanitize(p.name)}</div><div style="font-size:0.75rem;color:var(--text2)">${c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g'} × ${c.qty}</div></div>
           <div style="font-weight:600;color:var(--brown);font-size:0.9rem;flex-shrink:0">₹${(c.price||p.price)*c.qty}</div>
@@ -1769,8 +1824,12 @@ function renderCheckout() {
       }).join('')}
       <div style="border-top:1px solid var(--cream2);padding-top:0.8rem;margin-top:0.5rem">
         <div class="summary-row"><span>Subtotal</span><span>₹${subtotal}</span></div>
-        ${discount > 0 ? `<div class="summary-row" style="color:green;font-weight:600"><span>Discount (${appliedCoupon.code})</span><span>−₹${discount}</span></div>` : ''}
+        ${discount > 0 ? `<div class="summary-row" style="color:green;font-weight:600"><span>Discount (${safeSanitize(appliedCoupon.code)})</span><span>−₹${discount}</span></div>` : ''}
+        ${appliedCoupon && !couponEligible && couponMinRequired > 0 ? `<div style="font-size:0.75rem;color:#B45309;margin:-2px 0 6px">Coupon <strong>${safeSanitize(appliedCoupon.code)}</strong> requires min order ₹${couponMinRequired} (not applied).</div>` : ''}
         <div class="summary-row"><span>Delivery</span><span>${delivery===0?'<span style="color:green;font-weight:600">FREE</span>':'₹'+delivery}</span></div>
+        <div style="font-size:0.76rem;color:${delivery===0?'var(--color-success)':'var(--text2)'};margin:-4px 0 8px">
+          ${delivery === 0 ? `FREE delivery unlocked (orders ₹${FREE_DELIVERY_THRESHOLD}+)` : `₹${DELIVERY_CHARGE} delivery below ₹${FREE_DELIVERY_THRESHOLD} · Add ₹${FREE_DELIVERY_THRESHOLD - subtotal} more for FREE delivery`}
+        </div>
         <div class="summary-row total"><span>Total to Pay</span><span>₹${total}</span></div>
       </div>
       <div id="checkoutProgressBox" class="checkout-progress-box" role="status" aria-live="polite" style="display:none"></div>
@@ -2029,11 +2088,12 @@ async function openRazorpay(amount, addr, isRetry = false) {
 
     // 3. Create (or idempotently replay) the Razorpay PaymentSession on the backend (38s cold-start-safe timeout)
     if (!res) {
+      const { couponEligible } = getCartTotals();
       const orderData = {
         items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
         address: addr,
         deliverySlot: selectedSlot,
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
+        couponCode: (appliedCoupon && couponEligible) ? appliedCoupon.code : null,
         idempotencyKey
       };
 
@@ -2290,7 +2350,7 @@ function renderOrderListHTML(listEl, orders) {
     return `
       <div class="order-row" onclick="openOrderDetail('${safeSanitize(orderId)}')">
         <div class="order-row-thumb">
-          ${thumb ? `<img src="${thumb}" alt="Order" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.5rem"><i class="ph ph-popcorn"></i></div>'}
+          ${thumb ? `<img src="${resolveMediaUrl(thumb)}" alt="${safeSanitize(itemNames)}" loading="lazy" onerror="handleImgFallback(this)"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.5rem"><i class="ph ph-popcorn"></i></div>'}
         </div>
         <div class="order-row-info">
           <div class="order-row-id">Order #${safeSanitize(orderId)}</div>
@@ -4516,7 +4576,7 @@ function renderSmartSearchDropdown(rawQuery) {
       const pid = getProductId(p);
       const price250 = getPriceByWeight(getProductPricePerKg(p), 250);
       return `<button type="button" class="ssd-item" onclick="saveRecentSearch('${safeSanitize(rawQuery).replace(/'/g, "\\'")}');closeSmartSearchDropdown();openProduct('${pid}')">
-        ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" class="ssd-thumb" loading="lazy"/>` : `<div class="ssd-thumb" style="display:flex;align-items:center;justify-content:center"><i class="ph ph-popcorn"></i></div>`}
+        ${p.image ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" class="ssd-thumb" loading="lazy" onerror="handleImgFallback(this)"/>` : `<div class="ssd-thumb" style="display:flex;align-items:center;justify-content:center"><i class="ph ph-popcorn"></i></div>`}
         <div class="ssd-info">
           <div class="ssd-name">${safeSanitize(p.name)}</div>
           <div class="ssd-meta">${safeSanitize(p.category || 'Snacks')} · 250g</div>

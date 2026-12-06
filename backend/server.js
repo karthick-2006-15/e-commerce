@@ -96,6 +96,10 @@ app.use(express.json({
 app.use(mongoSanitize());
 app.use(morgan('dev'));
 
+// ─── Persistent Media Asset Route (before API rate limiters) ─
+const { mediaRouter, serveMediaFilename } = require('./routes/media');
+app.use('/api/media', mediaRouter);
+
 // ─── Rate Limiters (before API routes) ────────────────────────
 app.use('/api/', globalApiLimiter);
 app.use('/api/users/login', authLimiter);
@@ -255,6 +259,8 @@ app.get('/sw.js', (req, res) => {
   res.sendFile(path.join(__dirname, '../frontend/sw.js'));
 });
 app.use('/assets', express.static(path.join(__dirname, '../frontend/assets'), { maxAge: '30d', immutable: true }));
+// Persistent MongoDB MediaAsset fallback for any /assets/products/:filename missing from ephemeral Render disk
+app.get('/assets/products/:filename', (req, res) => serveMediaFilename(req.params.filename, req, res));
 app.use(express.static(path.join(__dirname, '../frontend'), { maxAge: 0 }));
 
 // ─── 404 Handler for API only, otherwise serve index.html ─────

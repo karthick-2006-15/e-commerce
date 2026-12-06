@@ -301,7 +301,7 @@
         <div class="table-header"><h3>Send Promotional Push Campaign</h3></div>
         <div style="padding:1.5rem">
           <div class="form-group"><label>Notification Title *</label><input type="text" id="camp-title" placeholder="Fresh Festive Snacks Ready!"/></div>
-          <div class="form-group"><label>Message *</label><textarea id="camp-body" rows="3" placeholder="Use code SWAMY10 for 10% off orders above ₹500."></textarea></div>
+          <div class="form-group"><label>Message *</label><textarea id="camp-body" rows="3" placeholder="Use code SWAMY10 for 10% off orders of ₹499 or above."></textarea></div>
           <div class="form-group"><label>Target URL</label><input type="text" id="camp-url" value="/#shop"/></div>
           <button class="topbar-btn btn-primary" id="sendCampBtn" onclick="sendPushCampaign()">Send Campaign to Opted-In Customers</button>
         </div>
@@ -392,8 +392,8 @@
             <div class="form-group"><label>Phone</label><input type="tel" id="set-phone" value="+91 98404 12345"/></div>
             <div class="form-group"><label>Email</label><input type="email" id="set-email" value="hello@swamybakery.in"/></div>
             <div class="form-group"><label>Address</label><textarea id="set-addr" rows="2">No. 42, Luz Church Road, Mylapore, Chennai – 600004</textarea></div>
-            <div class="form-group"><label>Free Delivery Above (₹)</label><input type="number" id="set-free" value="499"/></div>
-            <div class="form-group"><label>Delivery Charge (₹)</label><input type="number" id="set-dcharge" value="49"/></div>
+            <div class="form-group"><label>Free Delivery Above (₹)</label><input type="number" id="set-free" value="999"/></div>
+            <div class="form-group"><label>Delivery Charge (₹)</label><input type="number" id="set-dcharge" value="79"/></div>
             <button class="topbar-btn btn-primary" onclick="saveSettings()">Save Settings</button>
           </div>
         </div>
@@ -596,7 +596,7 @@
           <select id="cp-type"><option value="percent">Percentage (%)</option><option value="flat">Flat (₹)</option></select>
         </div>
       </div>
-      <div class="form-group"><label>Minimum Order (₹)</label><input type="number" id="cp-min" placeholder="199"/></div>
+      <div class="form-group"><label>Minimum Order (₹)</label><input type="number" id="cp-min" placeholder="499"/></div>
       <div class="form-group"><label>Max Uses</label><input type="number" id="cp-uses" placeholder="100"/></div>
     </div>
     <div class="modal-footer">

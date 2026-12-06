@@ -11,8 +11,8 @@ const DEFAULTS = {
   phone: '+91 9080729355',
   email: 'swamybakery3@gmail.com',
   address: 'Kanyakumari, Tamil Nadu – 629802',
-  freeDeliveryAbove: 499,
-  deliveryCharge: 49,
+  freeDeliveryAbove: 999,
+  deliveryCharge: 79,
 };
 
 router.get('/', requireDb, async (req, res) => {

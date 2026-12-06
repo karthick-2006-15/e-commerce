@@ -11,6 +11,17 @@ function resolveAdminApiBase() {
   return window.location.origin + '/api';
 }
 const API_BASE = resolveAdminApiBase();
+const ALLOWED_IMAGE_MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+function resolveAdminMediaUrl(url) {
+  if (!url) return '';
+  const s = String(url).trim();
+  if (/^https?:\/\//i.test(s) || s.startsWith('data:')) return s;
+  if (s.startsWith('/api/')) {
+    const apiOrigin = API_BASE.replace(/\/api\/?$/, '');
+    return apiOrigin ? `${apiOrigin}${s}` : s;
+  }
+  return s;
+}
 
 // ============================================================
 // STATE
@@ -354,7 +365,7 @@ function renderProducts(list) {
       : '<span class="badge badge-gray">Unassigned</span>';
     return `
     <tr>
-      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${escHtml(p.image)}" alt="${escHtml(p.name)}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${escHtml(p.name)}</div></div></td>
+      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${escHtml(resolveAdminMediaUrl(p.image))}" alt="${escHtml(p.imageAlt || p.name)}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${escHtml(p.name)}</div></div></td>
       <td>${catBadges}</td>
       <td style="color:var(--orange);font-weight:700">₹${p.price}</td>
       <td><span style="text-decoration:line-through;color:var(--text3)">₹${p.oldPrice||'-'}</span></td>
@@ -888,7 +899,7 @@ async function loadCategories() {
 function renderCategories() {
   document.getElementById('categoriesGrid').innerHTML = allCategories.length
     ? allCategories.map((c) => {
-        const imgSrc = c.image || null;
+        const imgSrc = c.image ? resolveAdminMediaUrl(c.image) : null;
         const count = typeof c.productCount === 'number'
           ? c.productCount
           : allProducts.filter(p => productMatchesCategoryName(p, c.name)).length;
@@ -923,7 +934,8 @@ let catImageData = null;
 function handleCatImageFile(event) {
   const file = event.target.files[0];
   if (!file) return;
-  if (file.size > 2 * 1024 * 1024) { toast('Image must be under 2MB', 'red'); return; }
+  if (!ALLOWED_IMAGE_MIME.includes(file.type)) { toast('Allowed formats: JPG, PNG, WebP, GIF', 'red'); event.target.value = ''; return; }
+  if (file.size > 2 * 1024 * 1024) { toast('Image must be under 2MB', 'red'); event.target.value = ''; return; }
   const reader = new FileReader();
   reader.onload = e => setCatImagePreview(e.target.result);
   reader.readAsDataURL(file);
@@ -1037,10 +1049,11 @@ async function saveCoupon() {
   const code = document.getElementById('cp-code').value.trim().toUpperCase();
   const discount = parseFloat(document.getElementById('cp-discount').value);
   if (!code || !discount) { toast('Code and discount required', 'red'); return; }
+  const minInput = document.getElementById('cp-min').value.trim();
   const payload = {
     code, discount,
     type: document.getElementById('cp-type').value,
-    min: parseFloat(document.getElementById('cp-min').value) || 0,
+    min: minInput === '' ? 499 : (parseFloat(minInput) || 0),
     maxUses: parseInt(document.getElementById('cp-uses').value) || 100,
     active: true
   };
@@ -1376,8 +1389,8 @@ async function loadSettings() {
       if (document.getElementById('set-phone')) document.getElementById('set-phone').value = s.phone || '';
       if (document.getElementById('set-email')) document.getElementById('set-email').value = s.email || '';
       if (document.getElementById('set-addr')) document.getElementById('set-addr').value = s.address || '';
-      if (document.getElementById('set-free')) document.getElementById('set-free').value = s.freeDeliveryAbove ?? 499;
-      if (document.getElementById('set-dcharge')) document.getElementById('set-dcharge').value = s.deliveryCharge ?? 49;
+      if (document.getElementById('set-free')) document.getElementById('set-free').value = s.freeDeliveryAbove ?? 999;
+      if (document.getElementById('set-dcharge')) document.getElementById('set-dcharge').value = s.deliveryCharge ?? 79;
     }
     const rzpEl = document.getElementById('set-rzp');
     if (rzpEl && cfgData.success) {
@@ -1426,7 +1439,8 @@ async function testAPI() {
 function handleImageFile(event) {
   const file = event.target.files[0];
   if (!file) return;
-  if (file.size > 2 * 1024 * 1024) { toast('Image must be under 2MB', 'red'); return; }
+  if (!ALLOWED_IMAGE_MIME.includes(file.type)) { toast('Allowed formats: JPG, PNG, WebP, GIF', 'red'); event.target.value = ''; return; }
+  if (file.size > 2 * 1024 * 1024) { toast('Image must be under 2MB', 'red'); event.target.value = ''; return; }
   const reader = new FileReader();
   reader.onload = e => setImagePreview(e.target.result, `📁 ${file.name} (${(file.size/1024).toFixed(0)}KB)`);
   reader.readAsDataURL(file);
@@ -1444,7 +1458,7 @@ function loadImageFromUrl() {
 
 function setImagePreview(src, sourceLabel) {
   document.getElementById('p-image').value = src;
-  document.getElementById('imgPreview').src = src;
+  document.getElementById('imgPreview').src = resolveAdminMediaUrl(src);
   document.getElementById('imgSource').textContent = sourceLabel || '';
   document.getElementById('imgUploadPlaceholder').style.display = 'none';
   document.getElementById('imgPreviewWrap').style.display = 'block';

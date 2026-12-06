@@ -1785,8 +1785,8 @@ html, body { overflow-x: clip; max-width: 100vw; }
   .product-card-body { padding: 0.72rem; }
   .product-name { font-size: 0.84rem; }
   .product-price { font-size: 0.96rem; }
-  .weight-selector { gap: 4px; margin: 0.35rem 0; }
-  .weight-btn { padding: 4px 8px; font-size: 0.7rem; }
+  .weight-selector { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 0.45rem 0; }
+  .weight-btn { padding: 6px 4px; min-height: 32px; font-size: 0.72rem; text-align: center; touch-action: manipulation; }
   .add-cart-btn { padding: 7px 11px; font-size: 0.74rem; min-height: 38px; }
   .cart-inline-checkout-btn { display: none !important; }
 

@@ -23,6 +23,8 @@ const productSchema = new mongoose.Schema({
   reviews:       { type: Number, default: 0 },
   emoji:         { type: String, default: '🍰' },
   image:         { type: String, default: '' },
+  imagePublicId: { type: String, default: '', trim: true },
+  imageStorage:  { type: String, enum: ['', 'cloudinary', 'mongodb', 'static', 'external'], default: '' },
   imageAlt:      { type: String, default: '', trim: true },
   description:   { type: String, default: '' },
   seoTitle:      { type: String, default: '', trim: true },

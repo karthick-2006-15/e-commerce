@@ -5,7 +5,7 @@ const Category = require('../models/Category');
 const Product = require('../models/Product');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
-const { isSafeImage, persistImageIfBase64 } = require('../utils/imageStorage');
+const { isSafeImage, persistImageWithMeta, deleteStoredImageIfUnreferenced } = require('../utils/imageStorage');
 const { getCache, setCache, invalidateCache } = require('../utils/cache');
 
 function escapeRegex(str) {
@@ -151,7 +151,7 @@ router.post('/', auth, isAdmin, async (req, res) => {
     if (existing) {
       return res.status(409).json({ error: `Category "${existing.name}" already exists` });
     }
-    const storedImage = req.body.image ? persistImageIfBase64(req.body.image, name) : '';
+    const storedMedia = req.body.image ? await persistImageWithMeta(req.body.image, name) : { url: '', publicId: '', storage: '' };
     const category = await Category.create({
       name,
       slug,
@@ -160,7 +160,9 @@ router.post('/', auth, isAdmin, async (req, res) => {
       seoDescription: req.body.seoDescription ? String(req.body.seoDescription).trim() : '',
       introText: req.body.introText ? String(req.body.introText).trim() : '',
       emoji: req.body.emoji || '📦',
-      image: storedImage,
+      image: storedMedia.url,
+      imagePublicId: storedMedia.publicId,
+      imageStorage: storedMedia.storage,
     });
     invalidateCache('categories');
     invalidateCache('products');
@@ -199,13 +201,30 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     if (req.body.introText !== undefined) updates.introText = String(req.body.introText || '').trim();
     if (req.body.emoji !== undefined) updates.emoji = req.body.emoji;
     if (req.body.image !== undefined) {
-      if (req.body.image && !isSafeImage(req.body.image)) {
+      const incomingImage = String(req.body.image || '').trim();
+      if (incomingImage && !isSafeImage(incomingImage)) {
         return res.status(400).json({ error: 'Invalid category image URL or data format' });
       }
-      updates.image = req.body.image ? persistImageIfBase64(req.body.image, req.body.name || req.params.id) : '';
+      if (incomingImage !== String(existing.image || '').trim()) {
+        const storedMedia = incomingImage ? await persistImageWithMeta(incomingImage, req.body.name || req.params.id) : { url: '', publicId: '', storage: '' };
+        updates.image = storedMedia.url;
+        updates.imagePublicId = storedMedia.publicId;
+        updates.imageStorage = storedMedia.storage;
+      }
     }
     const category = await Category.findByIdAndUpdate(req.params.id, updates, { returnDocument: 'after', runValidators: true });
     if (!category) return res.status(404).json({ error: 'Category not found' });
+    if (updates.image !== undefined && existing.image && existing.image !== updates.image) {
+      try {
+        await deleteStoredImageIfUnreferenced({
+          url: existing.image,
+          publicId: existing.imagePublicId,
+          storage: existing.imageStorage,
+        });
+      } catch (cleanupErr) {
+        console.error('Old category image cleanup error:', cleanupErr.message);
+      }
+    }
 
     // If category name changed, keep denormalized product category fields in sync
     if (updates.name && updates.name !== existing.name) {
@@ -240,6 +259,17 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
     }
     const deleted = await Category.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ error: 'Category not found' });
+    if (deleted.image) {
+      try {
+        await deleteStoredImageIfUnreferenced({
+          url: deleted.image,
+          publicId: deleted.imagePublicId,
+          storage: deleted.imageStorage,
+        });
+      } catch (cleanupErr) {
+        console.error('Deleted category image cleanup error:', cleanupErr.message);
+      }
+    }
 
     // Cleanly detach deleted category from any multi-category products without deleting the products
     const affected = await Product.find({

@@ -25,6 +25,10 @@ const {
 const { logSecurityEvent } = require('../services/securityLogger');
 const { getRequestId, classifyCheckoutError, logCheckoutEvent } = require('../utils/checkoutLogger');
 
+// Single-flight in-process guard so concurrent requests with the same idempotencyKey
+// coalesce onto ONE Razorpay orders.create() call and never create duplicate Razorpay orders.
+const _inFlightCreateOrders = new Map();
+
 function validateAddress(address) {
   if (!address || typeof address !== 'object') return 'Delivery address is required';
   if (!address.firstName || !String(address.firstName).trim()) return 'First name is required';
@@ -66,12 +70,31 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       return res.status(503).json({ success: false, message: 'Database service temporarily unavailable. Please try again shortly.' });
     }
 
-    const tPricing = Date.now();
-    const [totals, existingSession] = await Promise.all([
-      calculateOrderTotals(orderData.items, orderData.couponCode),
-      idempotencyKey ? PaymentSession.findOne({ idempotencyKey }) : Promise.resolve(null),
-    ]);
-    timings.pricingAndIdemMs = Date.now() - tPricing;
+    // Acquire synchronous single-flight lock per idempotencyKey BEFORE any await
+    // so concurrent requests coalesce onto ONE Razorpay orders.create() call.
+    let releaseInFlight = null;
+    if (idempotencyKey) {
+      while (_inFlightCreateOrders.has(idempotencyKey)) {
+        try { await _inFlightCreateOrders.get(idempotencyKey); } catch {}
+      }
+      let resolveLock;
+      const lockPromise = new Promise(r => { resolveLock = r; });
+      _inFlightCreateOrders.set(idempotencyKey, lockPromise);
+      releaseInFlight = () => {
+        if (_inFlightCreateOrders.get(idempotencyKey) === lockPromise) {
+          _inFlightCreateOrders.delete(idempotencyKey);
+        }
+        resolveLock();
+      };
+    }
+
+    try {
+      const tPricing = Date.now();
+      const [totals, existingSession] = await Promise.all([
+        calculateOrderTotals(orderData.items, orderData.couponCode),
+        idempotencyKey ? PaymentSession.findOne({ idempotencyKey }) : Promise.resolve(null),
+      ]);
+      timings.pricingAndIdemMs = Date.now() - tPricing;
 
     const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } = totals;
 
@@ -148,8 +171,10 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     );
     timings.razorpayMs = Date.now() - tRzp;
 
-    let session;
     const tSave = Date.now();
+    let session;
+    let rzpOrderId = rzpOrder.id;
+    let replayed = false;
     try {
       session = await PaymentSession.create({
         sessionId,
@@ -178,22 +203,28 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       if (createErr.code === 11000 && idempotencyKey) {
         const raced = await PaymentSession.findOne({ idempotencyKey });
         if (raced && raced.razorpayOrderId) {
-          logCheckoutEvent({ requestId, sessionId: raced.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 200, errorCategory: 'ok', retried: true, timings, detail: 'Concurrent idempotent replay' });
-          return res.json({
-            success: true,
-            idempotentReplay: true,
-            requestId,
-            sessionId: raced.sessionId,
-            razorpayOrderId: raced.razorpayOrderId,
-            amount: raced.total,
-            razorpayKeyId: keyId,
-            razorpayMode: mode,
-          });
+          session = raced;
+          rzpOrderId = raced.razorpayOrderId;
+          replayed = true;
         }
       }
-      throw createErr;
+      if (!session) throw createErr;
     }
     timings.dbSaveMs = Date.now() - tSave;
+
+    if (replayed) {
+      logCheckoutEvent({ requestId, sessionId: session.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 200, errorCategory: 'ok', retried: true, timings, detail: 'Concurrent idempotent replay' });
+      return res.json({
+        success: true,
+        idempotentReplay: true,
+        requestId,
+        sessionId: session.sessionId,
+        razorpayOrderId: rzpOrderId,
+        amount: session.total,
+        razorpayKeyId: keyId,
+        razorpayMode: mode,
+      });
+    }
 
     logCheckoutEvent({
       requestId,
@@ -212,11 +243,14 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       success: true,
       requestId,
       sessionId: session.sessionId,
-      razorpayOrderId: rzpOrder.id,
+      razorpayOrderId: rzpOrderId,
       amount: total,
       razorpayKeyId: keyId,
       razorpayMode: mode,
     });
+    } finally {
+      if (releaseInFlight) releaseInFlight();
+    }
   } catch (err) {
     const formatted = err.statusCode === 504
       ? { statusCode: 504, message: err.message }

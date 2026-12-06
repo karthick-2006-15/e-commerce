@@ -6,7 +6,7 @@ const Product = require('../models/Product');
 const Category = require('../models/Category');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
-const { isSafeImage, persistImageIfBase64 } = require('../utils/imageStorage');
+const { isSafeImage, persistImageWithMeta, deleteStoredImageIfUnreferenced } = require('../utils/imageStorage');
 const { getCache, setCache, invalidateCache } = require('../utils/cache');
 
 function escapeRegex(str) {
@@ -230,7 +230,7 @@ router.get('/', requireDb, async (req, res) => {
     res.set('X-Cache', 'MISS');
     res.json(payload);
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
@@ -276,7 +276,7 @@ router.get('/:id', requireDb, async (req, res) => {
     res.set('X-Cache', 'MISS');
     res.json(payload);
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
@@ -329,7 +329,7 @@ router.post('/', auth, isAdmin, async (req, res) => {
       return res.status(slugRes.statusCode || 400).json({ success: false, message: slugRes.error });
     }
 
-    const storedImage = image ? persistImageIfBase64(image, name) : '';
+    const storedMedia = image ? await persistImageWithMeta(image, name) : { url: '', publicId: '', storage: '' };
 
     const created = await Product.create({
       name:          String(name).trim(),
@@ -348,7 +348,9 @@ router.post('/', auth, isAdmin, async (req, res) => {
       badge:         badge       || '',
       rating:        parseFloat(rating)   || 4.5,
       emoji:         emoji       || '🍰',
-      image:         storedImage,
+      image:         storedMedia.url,
+      imagePublicId: storedMedia.publicId,
+      imageStorage:  storedMedia.storage,
       description:   desc || description || '',
       ingredients:   ingredients || '',
       tags:          tags        || [],
@@ -361,7 +363,7 @@ router.post('/', auth, isAdmin, async (req, res) => {
     invalidateCache('seo');
     res.status(201).json({ success: true, product: created });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
@@ -398,7 +400,14 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
       resolvedSlug = slugRes.slug;
     }
 
-    const storedImage = image !== undefined ? (image ? persistImageIfBase64(image, name || req.params.id) : '') : undefined;
+    const previousProduct = await Product.findById(req.params.id).select('image imagePublicId imageStorage').lean();
+    if (!previousProduct) return res.status(404).json({ success: false, message: 'Product not found' });
+
+    const incomingImage = image !== undefined ? String(image || '').trim() : undefined;
+    const isUnchangedImage = incomingImage !== undefined && incomingImage === String(previousProduct.image || '').trim();
+    const storedMedia = incomingImage !== undefined && !isUnchangedImage
+      ? (incomingImage ? await persistImageWithMeta(incomingImage, name || req.params.id) : { url: '', publicId: '', storage: '' })
+      : null;
 
     const updated = await Product.findByIdAndUpdate(
       req.params.id,
@@ -418,7 +427,7 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
         ...(badge       !== undefined && { badge }),
         ...(rating      !== undefined && { rating: parseFloat(rating) }),
         ...(emoji       && { emoji }),
-        ...(storedImage !== undefined && { image: storedImage }),
+        ...(storedMedia !== null && { image: storedMedia.url, imagePublicId: storedMedia.publicId, imageStorage: storedMedia.storage }),
         ...((desc !== undefined || description !== undefined) && { description: desc ?? description }),
         ...(ingredients !== undefined && { ingredients }),
         ...(tags        !== undefined && { tags }),
@@ -428,12 +437,26 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
       { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ success: false, message: 'Product not found' });
+
+    // Only delete the old managed image AFTER replacement has been persisted & verified
+    if (storedMedia !== null && previousProduct.image && previousProduct.image !== storedMedia.url) {
+      try {
+        await deleteStoredImageIfUnreferenced({
+          url: previousProduct.image,
+          publicId: previousProduct.imagePublicId,
+          storage: previousProduct.imageStorage,
+        });
+      } catch (cleanupErr) {
+        console.error('Old product image cleanup error:', cleanupErr.message);
+      }
+    }
+
     invalidateCache('products');
     invalidateCache('categories');
     invalidateCache('seo');
     res.json({ success: true, product: updated });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
@@ -445,12 +468,23 @@ router.delete('/:id', auth, isAdmin, async (req, res) => {
     }
     const deleted = await Product.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ success: false, message: 'Product not found' });
+    if (deleted.image) {
+      try {
+        await deleteStoredImageIfUnreferenced({
+          url: deleted.image,
+          publicId: deleted.imagePublicId,
+          storage: deleted.imageStorage,
+        });
+      } catch (cleanupErr) {
+        console.error('Deleted product image cleanup error:', cleanupErr.message);
+      }
+    }
     invalidateCache('products');
     invalidateCache('categories');
     invalidateCache('seo');
     res.json({ success: true, message: 'Product deleted' });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 

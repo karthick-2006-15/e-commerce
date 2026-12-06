@@ -49,3 +49,11 @@ services:
         sync: false
       - key: RECONCILIATION_INTERVAL_MS
         value: "60000"
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: CLOUDINARY_FOLDER
+        value: "swamybakery/products"

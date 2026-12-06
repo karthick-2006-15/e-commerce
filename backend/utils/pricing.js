@@ -3,6 +3,13 @@ const Coupon  = require('../models/Coupon');
 const { sanitizeOrderItemImage } = require('./imageStorage');
 
 const VALID_WEIGHTS = new Set([250, 500, 750, 1000]);
+const FREE_DELIVERY_THRESHOLD = 999;
+const DELIVERY_CHARGE = 79;
+const COUPON_MIN_ORDER = 499;
+
+function calculateDeliveryCharge(subtotal) {
+  return Number(subtotal) >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_CHARGE;
+}
 
 /**
  * Parse weight input (number in grams or string like '250g', '1kg') into grams.
@@ -134,13 +141,19 @@ async function calculateOrderTotals(items, couponCode) {
       err.statusCode = 400;
       throw err;
     }
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+      const err = new Error('Coupon code has expired');
+      err.statusCode = 400;
+      throw err;
+    }
     if (coupon.uses >= coupon.maxUses) {
       const err = new Error('Coupon usage limit reached');
       err.statusCode = 400;
       throw err;
     }
-    if (coupon.min && subtotal < coupon.min) {
-      const err = new Error(`Minimum order ₹${coupon.min} required for ${trimmedCode}`);
+    const minOrder = typeof coupon.min === 'number' ? coupon.min : COUPON_MIN_ORDER;
+    if (minOrder > 0 && subtotal < minOrder) {
+      const err = new Error(`Minimum order ₹${minOrder} required for ${trimmedCode}`);
       err.statusCode = 400;
       throw err;
     }
@@ -150,7 +163,9 @@ async function calculateOrderTotals(items, couponCode) {
     appliedCode = trimmedCode;
   }
 
-  const deliveryCharge = subtotal >= 499 ? 0 : 49;
+  // Delivery threshold is evaluated on items subtotal before coupon discounts
+  // so applying a coupon never penalizes a ₹999+ order with a delivery fee.
+  const deliveryCharge = calculateDeliveryCharge(subtotal);
   const total = Math.max(0, subtotal - discount) + deliveryCharge;
 
   return {
@@ -164,6 +179,10 @@ async function calculateOrderTotals(items, couponCode) {
 }
 
 module.exports = {
+  FREE_DELIVERY_THRESHOLD,
+  DELIVERY_CHARGE,
+  COUPON_MIN_ORDER,
+  calculateDeliveryCharge,
   parseWeightGrams,
   getPriceByWeight,
   calculateOrderTotals,

@@ -308,7 +308,7 @@ function renderNotFoundPage({ title = 'Page Not Found | Swamy Bakery', heading =
   <title>${escapeHtmlAttr(title)}</title>
   <meta name="robots" content="noindex, follow"/>
   <link rel="icon" type="image/png" href="/assets/icon-192.png"/>
-  <link rel="stylesheet" href="/styles.css?v=9"/>
+  <link rel="stylesheet" href="/styles.css?v=10"/>
 </head>
 <body style="background:#FFFCF7;color:#1F2A44;font-family:'DM Sans',system-ui,sans-serif;margin:0;padding:48px 20px;display:flex;align-items:center;justify-content:center;min-height:100vh">
   <main style="max-width:560px;width:100%;background:#FFFFFF;border:1px solid #EADFD0;border-radius:18px;padding:36px 28px;text-align:center;box-shadow:0 12px 32px rgba(31,42,68,0.06)">

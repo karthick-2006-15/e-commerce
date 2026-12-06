@@ -1640,7 +1640,7 @@ describe('Production Remediation, Caching, Pagination, Compression & Security Te
 
     const prevSettings = await StoreSettings.findOne({ key: 'default' }).lean();
     try {
-      const saveRes = await sReq('PUT', '/api/settings', { storeName: 'Swamy Bakery', freeDeliveryAbove: 499, deliveryCharge: 49 }, { Authorization: `Bearer ${adminTok}` });
+      const saveRes = await sReq('PUT', '/api/settings', { storeName: 'Swamy Bakery', freeDeliveryAbove: 999, deliveryCharge: 79 }, { Authorization: `Bearer ${adminTok}` });
       assert.equal(saveRes.status, 200);
       assert.equal(saveRes.body.settings.storeName, 'Swamy Bakery');
 

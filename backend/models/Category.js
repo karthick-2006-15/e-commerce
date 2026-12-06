@@ -17,6 +17,8 @@ const categorySchema = new mongoose.Schema({
   introText:      { type: String, default: '', trim: true },
   emoji:          { type: String, default: '📦' },
   image:          { type: String, default: '' },
+  imagePublicId:  { type: String, default: '', trim: true },
+  imageStorage:   { type: String, enum: ['', 'cloudinary', 'mongodb', 'static', 'external'], default: '' },
 }, { timestamps: true });
 
 categorySchema.pre('validate', function () {
