@@ -365,7 +365,7 @@ function renderProducts(list) {
       : '<span class="badge badge-gray">Unassigned</span>';
     return `
     <tr>
-      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${escHtml(resolveAdminMediaUrl(p.image))}" alt="${escHtml(p.imageAlt || p.name)}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${escHtml(p.name)}</div></div></td>
+      <td><div class="product-cell"><div class="product-thumb">${p.image ? `<img src="${escHtml(resolveAdminMediaUrl(p.image))}" alt="${escHtml(p.imageAlt || p.name)}" onerror="this.parentNode.innerHTML='${(p.emoji||'<i class="ph ph-cake"></i>').replace(/'/g,"\\'")}'"/>` : (p.emoji||'<i class="ph ph-cake"></i>')}</div><div class="td-name">${escHtml(p.name)}${!p.image ? ' <span class="badge badge-orange" style="font-size:0.65rem;margin-left:4px">No photo</span>' : ''}</div></div></td>
       <td>${catBadges}</td>
       <td style="color:var(--orange);font-weight:700">₹${p.price}</td>
       <td><span style="text-decoration:line-through;color:var(--text3)">₹${p.oldPrice||'-'}</span></td>

@@ -68,14 +68,20 @@ function safeSanitize(str) {
   return s.replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
 }
 
-function handleImgFallback(img, iconClass = 'ph-popcorn') {
+function renderProductFallbackHtml(label = 'Freshly Made · Photo Soon', isPdp = false) {
+  return `<div class="${isPdp ? 'pdp-img-fallback' : 'img-fallback'}" role="img" aria-label="${safeSanitize(label)}"><div class="img-fallback-emblem"><i class="ph ph-cookie"></i></div><span class="img-fallback-caption">${safeSanitize(label)}</span></div>`;
+}
+
+function handleImgFallback(img, iconClass = 'ph-cookie') {
   img.style.display = 'none';
   const parent = img.parentElement;
   if (parent && !parent.querySelector('.img-fallback')) {
+    const isCard = parent.classList.contains('product-card-img');
     const fb = document.createElement('div');
-    fb.className = 'img-fallback';
-    fb.style.cssText = 'display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:2rem;color:var(--brown)';
-    fb.innerHTML = `<i class="ph ${iconClass}"></i>`;
+    fb.className = isCard ? 'img-fallback' : 'img-fallback img-fallback--compact';
+    fb.innerHTML = isCard
+      ? `<div class="img-fallback-emblem"><i class="ph ${iconClass}"></i></div><span class="img-fallback-caption">Freshly Made · Photo Soon</span>`
+      : `<i class="ph ${iconClass}"></i>`;
     parent.appendChild(fb);
   }
 }
@@ -882,7 +888,7 @@ function productCard(p) {
       ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
       ${p.image
         ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
-        : `<div class="img-fallback"><i class="ph ph-popcorn"></i></div>`}
+        : renderProductFallbackHtml('Freshly Made · Photo Soon', false)}
       <div class="product-card-img-overlay"></div>
       <button type="button" class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
         <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg>
@@ -1216,20 +1222,12 @@ async function openProduct(pid, opts = {}) {
       mainImg.onerror = function() {
         this.style.display = 'none';
         if (!this.parentElement.querySelector('.pdp-img-fallback')) {
-          const fb = document.createElement('div');
-          fb.className = 'pdp-img-fallback';
-          fb.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)';
-          fb.innerHTML = '<i class="ph ph-popcorn"></i>';
-          this.parentElement.appendChild(fb);
+          this.parentElement.insertAdjacentHTML('beforeend', renderProductFallbackHtml(`${p.name} · Photo Coming Soon`, true));
         }
       };
     } else {
       mainImg.style.display = 'none';
-      const fb = document.createElement('div');
-      fb.className = 'pdp-img-fallback';
-      fb.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;color:var(--text2)';
-      fb.innerHTML = '<i class="ph ph-popcorn"></i>';
-      mainImg.parentElement.appendChild(fb);
+      mainImg.parentElement.insertAdjacentHTML('beforeend', renderProductFallbackHtml(`${p.name} · Photo Coming Soon`, true));
     }
   }
 

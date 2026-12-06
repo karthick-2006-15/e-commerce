@@ -33,7 +33,7 @@ app.use(helmet({
     useDefaults: true,
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://checkout.razorpay.com", "https://unpkg.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://checkout.razorpay.com", "https://cdn.razorpay.com", "https://unpkg.com", "https://cdn.jsdelivr.net"],
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://unpkg.com", "https://cdn.jsdelivr.net"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "https://unpkg.com", "https://cdn.jsdelivr.net", "data:"],
@@ -41,6 +41,7 @@ app.use(helmet({
         "'self'",
         "data:",
         "blob:",
+        "https://res.cloudinary.com",
         "https://images.pexels.com",
         "https://images.unsplash.com",
         "https://tile.openstreetmap.org",
@@ -55,6 +56,7 @@ app.use(helmet({
         "'self'",
         "https://api.razorpay.com",
         "https://checkout.razorpay.com",
+        "https://cdn.razorpay.com",
         "https://lumberjack.razorpay.com",
         "https://lumberjack-cx.razorpay.com",
         "https://nominatim.openstreetmap.org",
@@ -258,6 +260,7 @@ app.get('/sw.js', (req, res) => {
   res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.sendFile(path.join(__dirname, '../frontend/sw.js'));
 });
+app.use('/vendor', express.static(path.join(__dirname, '../frontend/vendor'), { maxAge: '365d', immutable: true }));
 app.use('/assets', express.static(path.join(__dirname, '../frontend/assets'), { maxAge: '30d', immutable: true }));
 // Persistent MongoDB MediaAsset fallback for any /assets/products/:filename missing from ephemeral Render disk
 app.get('/assets/products/:filename', (req, res) => serveMediaFilename(req.params.filename, req, res));

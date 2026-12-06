@@ -378,4 +378,35 @@ describe('Permanent Image Storage Architecture (Cloudinary + MongoDB Atlas Fallb
       setCloudinaryHandlersForTest(null);
     }
   });
+
+  it('serves source-map-free vendored Leaflet & DOMPurify with strict CSP allowing Cloudinary & Razorpay without weakening connect-src', async () => {
+    const homeRes = await httpRequest(server, 'GET', '/');
+    assert.equal(homeRes.status, 200);
+    const csp = String(homeRes.headers['content-security-policy'] || '');
+    assert.ok(csp.includes("default-src 'self'"), 'default-src must stay locked to self');
+    assert.ok(csp.includes("object-src 'none'"), 'object-src must stay none');
+    assert.ok(csp.includes('https://res.cloudinary.com'), 'img-src must allow Cloudinary CDN');
+    assert.ok(/script-src[^;]*https:\/\/cdn\.razorpay\.com/.test(csp), 'script-src must allow cdn.razorpay.com');
+    assert.ok(!/script-src[^;]*https:\/\/cdnjs\.cloudflare\.com/.test(csp), 'unused cdnjs.cloudflare.com should not remain in script-src');
+    assert.ok(!/connect-src[^;]*https:\/\/unpkg\.com/.test(csp), 'connect-src must NOT be weakened to allow unpkg.com');
+    assert.ok(!/connect-src[^;]*https:\/\/cdnjs\.cloudflare\.com/.test(csp), 'connect-src must NOT be weakened to allow cdnjs.cloudflare.com');
+    assert.ok(homeRes.text.includes('/vendor/leaflet/leaflet.js'));
+    assert.ok(homeRes.text.includes('/vendor/dompurify/purify.min.js'));
+    assert.ok(!homeRes.text.includes('cdnjs.cloudflare.com'));
+
+    for (const vendorPath of [
+      '/vendor/leaflet/leaflet.js',
+      '/vendor/leaflet/leaflet.css',
+      '/vendor/dompurify/purify.min.js',
+    ]) {
+      const res = await httpRequest(server, 'GET', vendorPath);
+      assert.equal(res.status, 200, `${vendorPath} must return 200`);
+      assert.ok(String(res.headers['cache-control'] || '').includes('immutable'));
+      assert.ok(!/sourceMappingURL/i.test(res.text), `${vendorPath} must have sourceMappingURL stripped for zero console warnings`);
+    }
+
+    const markerRes = await httpRequest(server, 'GET', '/vendor/leaflet/images/marker-icon.png');
+    assert.equal(markerRes.status, 200);
+    assert.equal(markerRes.headers['content-type'], 'image/png');
+  });
 });
