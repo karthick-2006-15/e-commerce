@@ -15,6 +15,7 @@ const {
 const { getVapidConfigStatus } = require('../services/push');
 const { cleanEnvValue } = require('../services/razorpay');
 const { getCloudinaryHealth } = require('../utils/imageStorage');
+const { getPublicSmtpSummary, runSmtpDiagnostics } = require('../services/emailService');
 const mongoose = require('mongoose');
 
 const LOW_STOCK_THRESHOLD = 5;
@@ -313,11 +314,20 @@ router.get('/config-health', auth, isAdmin, (req, res) => {
       configured: Boolean(process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD),
       hasWebhookToken: Boolean(process.env.SHIPROCKET_WEBHOOK_TOKEN),
     },
-    smtp: {
-      configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
-    },
+    smtp: getPublicSmtpSummary(),
     cloudinary: getCloudinaryHealth(),
   });
+});
+
+// ── GET /api/admin/smtp-diagnostics (Admin-only zero-email SMTP & port 465/587 probe) ──
+// Strictly authenticated admin-only diagnostic. NEVER sends an email and NEVER exposes credentials.
+router.get('/smtp-diagnostics', auth, isAdmin, async (req, res) => {
+  try {
+    const report = await runSmtpDiagnostics({ timeoutMs: 5000 });
+    res.json({ success: true, ...report });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'SMTP diagnostic failed unexpectedly' });
+  }
 });
 
 module.exports = router;

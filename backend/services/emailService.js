@@ -1,5 +1,8 @@
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
+const tls = require('tls');
 const Order = require('../models/Order');
 const User = require('../models/User');
 
@@ -152,6 +155,13 @@ function getSmtpConfig() {
 
 function getPublicSmtpSummary() {
   const cfg = getSmtpConfig();
+  const rawPass = cleanEnv(process.env.SMTP_PASSWORD);
+  const isGmail = /^smtp\.gmail\.com$|^smtp\.googlemail\.com$/i.test(String(cfg.host || '').trim());
+  const rawFrom = cleanEnv(process.env.EMAIL_FROM);
+  const fromAddrMatch = rawFrom.match(/([^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)/);
+  const fromEmail = fromAddrMatch ? fromAddrMatch[1].toLowerCase() : null;
+  const userEmail = cfg.user ? cfg.user.toLowerCase() : null;
+
   return {
     configured: cfg.configured,
     host: cfg.host || null,
@@ -163,6 +173,12 @@ function getPublicSmtpSummary() {
     hasUser: Boolean(cfg.user),
     hasPassword: Boolean(cfg.pass),
     hasEmailFrom: cfg.hasExplicitEmailFrom,
+    emailFromMatchesUser: !cfg.hasExplicitEmailFrom ? true : Boolean(fromEmail && userEmail && fromEmail === userEmail),
+    portSecureCompatible: !((cfg.port === 587 && cfg.secure) || (cfg.port === 465 && !cfg.secure)),
+    ...(isGmail && cfg.pass ? {
+      gmailAppPasswordFormatValid: /^[a-z]{16}$/i.test(cfg.pass),
+      gmailAppPasswordWhitespaceNormalized: rawPass !== cfg.pass,
+    } : {}),
     missingVars: cfg.missingVars,
     warnings: cfg.configWarnings,
   };
@@ -1068,12 +1084,313 @@ function dispatchOrderEmailAsync(order, explicitEvent = null) {
   });
 }
 
+function probeDns(host, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    if (!host) {
+      return resolve({ ok: false, ipv4Count: 0, ipv6Count: 0, error: 'Missing host', durationMs: 0 });
+    }
+    if (net.isIP(host)) {
+      return resolve({
+        ok: true,
+        ipv4Count: net.isIPv4(host) ? 1 : 0,
+        ipv6Count: net.isIPv6(host) ? 1 : 0,
+        ipv4Sample: net.isIPv4(host) ? host : null,
+        durationMs: 0,
+      });
+    }
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ...out, durationMs: Date.now() - startedAt });
+    };
+    const timer = setTimeout(() => finish({ ok: false, code: 'ETIMEDOUT', error: 'DNS lookup timed out', ipv4Count: 0, ipv6Count: 0 }), timeoutMs);
+    if (timer.unref) timer.unref();
+
+    Promise.allSettled([
+      dns.promises.resolve4(host),
+      dns.promises.resolve6(host),
+    ]).then(([r4, r6]) => {
+      const v4 = r4.status === 'fulfilled' && Array.isArray(r4.value) ? r4.value : [];
+      const v6 = r6.status === 'fulfilled' && Array.isArray(r6.value) ? r6.value : [];
+      if (v4.length > 0 || v6.length > 0) {
+        finish({
+          ok: true,
+          ipv4Count: v4.length,
+          ipv6Count: v6.length,
+          ipv4Sample: v4[0] || null,
+          error: v4.length === 0 && r4.status === 'rejected' ? r4.reason?.code || r4.reason?.message : null,
+        });
+      } else {
+        const err = r4.status === 'rejected' ? r4.reason : r6.reason;
+        finish({
+          ok: false,
+          ipv4Count: 0,
+          ipv6Count: 0,
+          code: err?.code || 'DNS_FAILED',
+          error: err?.message || 'DNS resolution failed',
+        });
+      }
+    }).catch((err) => finish({ ok: false, ipv4Count: 0, ipv6Count: 0, code: err?.code || 'DNS_FAILED', error: err?.message }));
+  });
+}
+
+function probeTcpPort(host, port, { family = 4, timeoutMs = 5000 } = {}) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    if (!host) return resolve({ reachable: false, port, code: 'NO_HOST', durationMs: 0 });
+    let settled = false;
+    let banner = '';
+    const socket = net.createConnection({ host, port, family });
+
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolve({ port, ...out, durationMs: Date.now() - startedAt });
+    };
+
+    const timer = setTimeout(() => {
+      finish({ reachable: false, code: 'ETIMEDOUT', error: `TCP connect to port ${port} timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+
+    socket.on('connect', () => {
+      // On port 587 wait briefly for SMTP 220 banner; on port 465 (implicit TLS) TCP connect itself proves reachability
+      if (port === 465) {
+        return finish({ reachable: true, banner: null });
+      }
+      const bannerTimer = setTimeout(() => finish({ reachable: true, banner: banner.trim() || null }), 1200);
+      if (bannerTimer.unref) bannerTimer.unref();
+      socket.once('data', (chunk) => {
+        clearTimeout(bannerTimer);
+        banner = chunk.toString('utf8').split(/\r?\n/)[0].slice(0, 120);
+        finish({ reachable: true, banner });
+      });
+    });
+
+    socket.on('error', (err) => {
+      finish({ reachable: false, code: err?.code || 'TCP_ERROR', error: err?.message || 'TCP connection failed' });
+    });
+  });
+}
+
+function probeTlsHandshake(host, port = 465, { family = 4, timeoutMs = 5000 } = {}) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    if (!host) return resolve({ ok: false, port, code: 'NO_HOST', durationMs: 0 });
+    let settled = false;
+    const isIp = Boolean(net.isIP(host));
+    const socket = tls.connect({
+      host,
+      port,
+      family,
+      minVersion: 'TLSv1.2',
+      ...(!isIp ? { servername: host } : {}),
+    });
+
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolve({ port, ...out, durationMs: Date.now() - startedAt });
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, code: 'ETIMEDOUT', error: `TLS handshake on port ${port} timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+
+    socket.once('secureConnect', () => {
+      finish({
+        ok: true,
+        authorized: Boolean(socket.authorized),
+        protocol: typeof socket.getProtocol === 'function' ? socket.getProtocol() : null,
+        authorizationError: socket.authorizationError || null,
+      });
+    });
+
+    socket.on('error', (err) => {
+      finish({ ok: false, code: err?.code || 'TLS_ERROR', error: err?.message || 'TLS handshake failed' });
+    });
+  });
+}
+
+function classifyDiagnosticsOutcome({ summary, dnsCheck, tcp587, tcp465, tls465, smtpVerify }) {
+  if (!summary.configured) {
+    return {
+      code: 'ENV_MISSING',
+      category: 'configuration',
+      recommendation: `Missing required environment variable(s) in the running container: ${summary.missingVars.join(', ')}. Save them in Flarelax and redeploy/restart.`,
+    };
+  }
+  if (!summary.portSecureCompatible) {
+    return {
+      code: 'TLS_CONFIG_MISMATCH',
+      category: 'configuration',
+      recommendation: 'Use SMTP_PORT=587 with SMTP_SECURE=false (STARTTLS), or SMTP_PORT=465 with SMTP_SECURE=true (SSL/TLS).',
+    };
+  }
+  if (dnsCheck && !dnsCheck.ok) {
+    return {
+      code: 'DNS_FAILED',
+      category: 'network_dns',
+      recommendation: `Container failed to resolve ${summary.host} (${dnsCheck.code || 'DNS_FAILED'}). Check hosting DNS/egress networking.`,
+    };
+  }
+  if (tcp587 && tcp465 && !tcp587.reachable && !tcp465.reachable) {
+    return {
+      code: 'HOSTING_BLOCKS_SMTP_PORTS',
+      category: 'hosting_network_restriction',
+      recommendation: 'Both outbound SMTP ports 587 and 465 are blocked/unreachable from this hosting runtime. Direct Gmail SMTP cannot work here — switch to an HTTPS transactional email API (e.g. Brevo, Resend, or SendGrid over port 443).',
+    };
+  }
+  if (summary.port === 587 && tcp587 && !tcp587.reachable && tcp465?.reachable) {
+    return {
+      code: 'PORT_587_BLOCKED_TRY_465',
+      category: 'hosting_network_restriction',
+      recommendation: 'Outbound port 587 is blocked from this host, but port 465 is reachable. Change Flarelax env vars to SMTP_PORT=465 and SMTP_SECURE=true, then redeploy.',
+    };
+  }
+  if (summary.port === 465 && tcp465 && !tcp465.reachable && tcp587?.reachable) {
+    return {
+      code: 'PORT_465_BLOCKED_TRY_587',
+      category: 'hosting_network_restriction',
+      recommendation: 'Outbound port 465 is blocked from this host, but port 587 is reachable. Change Flarelax env vars to SMTP_PORT=587 and SMTP_SECURE=false, then redeploy.',
+    };
+  }
+  if (smtpVerify?.ok) {
+    return {
+      code: 'OK',
+      category: 'healthy',
+      recommendation: 'SMTP DNS, TCP, TLS, and Nodemailer authentication all succeeded (no email sent).',
+    };
+  }
+  if (smtpVerify?.errorCode === 'SMTP_AUTH_FAILED') {
+    return {
+      code: 'GMAIL_AUTH_FAILED',
+      category: 'credentials',
+      recommendation: 'Network and TLS succeeded, but Gmail rejected authentication (535). Confirm SMTP_USER is the exact Gmail account with 2-Step Verification enabled and regenerate/re-enter the 16-character Google App Password in SMTP_PASSWORD.',
+    };
+  }
+  if (smtpVerify?.errorCode === 'SMTP_TLS_MISMATCH' || (tls465 && summary.port === 465 && !tls465.ok)) {
+    return {
+      code: 'TLS_HANDSHAKE_FAILED',
+      category: 'tls',
+      recommendation: 'TLS handshake failed. Verify SMTP_PORT=587 with SMTP_SECURE=false or SMTP_PORT=465 with SMTP_SECURE=true.',
+    };
+  }
+  return {
+    code: smtpVerify?.errorCode || 'SMTP_VERIFY_FAILED',
+    category: 'smtp',
+    recommendation: smtpVerify?.error || 'Inspect checks.smtpVerify for the exact SMTP error.',
+  };
+}
+
+/**
+ * Comprehensive zero-email SMTP & network diagnostic for Flarelax runtime & CLI.
+ * Tests env presence (boolean only), DNS, IPv4 TCP 587 & 465, TLS handshake, and Nodemailer verify().
+ * NEVER sends an email and NEVER returns or logs credentials.
+ */
+async function runSmtpDiagnostics({
+  timeoutMs = 5000,
+  probes = null,
+} = {}) {
+  const startedAt = Date.now();
+  const cfg = getSmtpConfig();
+  const summary = getPublicSmtpSummary();
+  const targetHost = cfg.host || 'smtp.gmail.com';
+  const ipFamily = cfg.family || 4;
+
+  const dnsProbeFn = probes?.dns || ((h) => probeDns(h, timeoutMs));
+  const tcpProbeFn = probes?.tcp || ((h, p) => probeTcpPort(h, p, { family: ipFamily, timeoutMs }));
+  const tlsProbeFn = probes?.tls || ((h, p) => probeTlsHandshake(h, p, { family: ipFamily, timeoutMs }));
+  const verifyFn = probes?.verify || verifySmtpConnection;
+
+  const dnsCheck = await dnsProbeFn(targetHost);
+  const [tcp587, tcp465] = dnsCheck.ok
+    ? await Promise.all([tcpProbeFn(targetHost, 587), tcpProbeFn(targetHost, 465)])
+    : [
+        { port: 587, reachable: false, skipped: true, reason: 'DNS resolution failed', durationMs: 0 },
+        { port: 465, reachable: false, skipped: true, reason: 'DNS resolution failed', durationMs: 0 },
+      ];
+
+  const tls465 = tcp465.reachable
+    ? await tlsProbeFn(targetHost, 465)
+    : { port: 465, ok: false, skipped: true, reason: 'TCP port 465 unreachable', durationMs: 0 };
+
+  const smtpVerify = await verifyFn();
+  const diagnosis = classifyDiagnosticsOutcome({ summary, dnsCheck, tcp587, tcp465, tls465, smtpVerify });
+
+  return {
+    diagnostic: 'smtp_full_check_no_email_sent',
+    ok: Boolean(smtpVerify?.ok),
+    timestamp: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    runtime: {
+      nodeVersion: process.version,
+      nodeEnv: process.env.NODE_ENV || 'development',
+    },
+    envPresence: {
+      SMTP_HOST: summary.hasHost,
+      SMTP_PORT: Boolean(cleanEnv(process.env.SMTP_PORT)),
+      SMTP_SECURE: Boolean(cleanEnv(process.env.SMTP_SECURE)),
+      SMTP_USER: summary.hasUser,
+      SMTP_PASSWORD: summary.hasPassword,
+      EMAIL_FROM: summary.hasEmailFrom,
+    },
+    config: {
+      configured: summary.configured,
+      host: summary.host,
+      port: summary.port,
+      secure: summary.secure,
+      requireTLS: summary.requireTLS,
+      ipFamily: summary.ipFamily,
+      portSecureCompatible: summary.portSecureCompatible,
+      emailFromMatchesUser: summary.emailFromMatchesUser,
+      ...(summary.gmailAppPasswordFormatValid !== undefined ? {
+        gmailAppPasswordFormatValid: summary.gmailAppPasswordFormatValid,
+        gmailAppPasswordWhitespaceNormalized: summary.gmailAppPasswordWhitespaceNormalized,
+      } : {}),
+      missingVars: summary.missingVars,
+      warnings: summary.warnings,
+    },
+    checks: {
+      dns: dnsCheck,
+      tcp587,
+      tcp465,
+      tls465,
+      smtpVerify: {
+        ok: Boolean(smtpVerify?.ok),
+        configured: Boolean(smtpVerify?.configured),
+        skipped: Boolean(smtpVerify?.skipped),
+        errorCode: smtpVerify?.errorCode || null,
+        rawCode: smtpVerify?.rawCode || null,
+        responseCode: smtpVerify?.responseCode || null,
+        command: smtpVerify?.command || null,
+        durationMs: smtpVerify?.durationMs ?? null,
+        error: smtpVerify?.error || null,
+      },
+    },
+    diagnosis,
+  };
+}
+
 module.exports = {
   BRAND,
   getSmtpConfig,
   getPublicSmtpSummary,
   createTransporter,
   verifySmtpConnection,
+  runSmtpDiagnostics,
+  probeDns,
+  probeTcpPort,
+  probeTlsHandshake,
+  classifyDiagnosticsOutcome,
   resetEmailTransporter,
   sanitizeSmtpError,
   classifySmtpError,

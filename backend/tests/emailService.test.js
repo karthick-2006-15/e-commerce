@@ -25,6 +25,7 @@ const { setRazorpayClientForTest } = require('../services/razorpay');
 const userRouter = require('../routes/users');
 const orderRouter = require('../routes/orders');
 const shiprocketRouter = require('../routes/shiprocket');
+const adminMobileRouter = require('../routes/adminMobile');
 
 // ── Minimal RFC 5321 Loopback Mock SMTP Server (127.0.0.1 only) ──
 function createMockSmtpServer({ rejectAuth = false, stallOnConnect = false } = {}) {
@@ -415,6 +416,7 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     app.use('/api/users', userRouter);
     app.use('/api/orders', orderRouter);
     app.use('/api/shiprocket', shiprocketRouter);
+    app.use('/api/admin', adminMobileRouter);
     testServer = http.createServer(app);
     await new Promise((r) => testServer.listen(0, '127.0.0.1', r));
   });
@@ -1087,5 +1089,104 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     const statuses = [r1.status, r2.status].sort((a, b) => a - b);
     assert.deepEqual(statuses, [200, 429]);
     assert.equal(sent.length, 1, 'Exactly one OTP email must be sent on concurrent double-clicks');
+  });
+
+  it('classifies Flarelax hosting port blocks, port-587-only blocks, auth failures, and healthy SMTP in runSmtpDiagnostics', async () => {
+    process.env.SMTP_HOST = 'smtp.gmail.com';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_SECURE = 'false';
+    process.env.SMTP_USER = 'bakery@gmail.com';
+    process.env.SMTP_PASSWORD = 'abcd efgh ijkl mnop';
+    process.env.EMAIL_FROM = 'Swamy Bakery <bakery@gmail.com>';
+
+    // 1. Both ports blocked by hosting firewall
+    const bothBlocked = await emailService.runSmtpDiagnostics({
+      probes: {
+        dns: async () => ({ ok: true, ipv4Count: 1, ipv6Count: 1, ipv4Sample: '192.178.211.109', durationMs: 5 }),
+        tcp: async (h, port) => ({ port, reachable: false, code: 'ETIMEDOUT', durationMs: 5000 }),
+        tls: async (h, port) => ({ port, ok: false, code: 'ETIMEDOUT', durationMs: 5000 }),
+        verify: async () => ({ ok: false, configured: true, errorCode: 'SMTP_TIMEOUT', rawCode: 'ETIMEDOUT', error: 'Timed out' }),
+      },
+    });
+    assert.equal(bothBlocked.ok, false);
+    assert.equal(bothBlocked.diagnosis.code, 'HOSTING_BLOCKS_SMTP_PORTS');
+    assert.equal(bothBlocked.diagnosis.category, 'hosting_network_restriction');
+    assert.equal(bothBlocked.config.gmailAppPasswordFormatValid, true);
+    assert.equal(bothBlocked.config.gmailAppPasswordWhitespaceNormalized, true);
+    assert.equal(bothBlocked.config.emailFromMatchesUser, true);
+    assert.equal(JSON.stringify(bothBlocked).includes('abcdefghijklmnop'), false);
+    assert.equal(JSON.stringify(bothBlocked).includes('bakery@gmail.com'), false);
+
+    // 2. Port 587 blocked, port 465 reachable
+    const only587Blocked = await emailService.runSmtpDiagnostics({
+      probes: {
+        dns: async () => ({ ok: true, ipv4Count: 1, ipv6Count: 0, ipv4Sample: '192.178.211.109', durationMs: 5 }),
+        tcp: async (h, port) => ({ port, reachable: port === 465, code: port === 465 ? null : 'ETIMEDOUT', durationMs: 50 }),
+        tls: async (h, port) => ({ port, ok: true, authorized: true, protocol: 'TLSv1.3', durationMs: 80 }),
+        verify: async () => ({ ok: false, configured: true, errorCode: 'SMTP_TIMEOUT', rawCode: 'ETIMEDOUT', error: 'Timed out' }),
+      },
+    });
+    assert.equal(only587Blocked.diagnosis.code, 'PORT_587_BLOCKED_TRY_465');
+
+    // 3. Ports & TLS ok, Gmail rejects credentials (535)
+    const authRejected = await emailService.runSmtpDiagnostics({
+      probes: {
+        dns: async () => ({ ok: true, ipv4Count: 1, ipv6Count: 0, ipv4Sample: '192.178.211.109', durationMs: 5 }),
+        tcp: async (h, port) => ({ port, reachable: true, banner: port === 587 ? '220 smtp.gmail.com ESMTP' : null, durationMs: 20 }),
+        tls: async (h, port) => ({ port, ok: true, authorized: true, protocol: 'TLSv1.3', durationMs: 50 }),
+        verify: async () => ({ ok: false, configured: true, errorCode: 'SMTP_AUTH_FAILED', rawCode: 'EAUTH', responseCode: 535, command: 'AUTH PLAIN', error: 'Auth failed' }),
+      },
+    });
+    assert.equal(authRejected.diagnosis.code, 'GMAIL_AUTH_FAILED');
+    assert.equal(authRejected.diagnosis.category, 'credentials');
+
+    // 4. All healthy
+    const healthy = await emailService.runSmtpDiagnostics({
+      probes: {
+        dns: async () => ({ ok: true, ipv4Count: 1, ipv6Count: 0, ipv4Sample: '192.178.211.109', durationMs: 5 }),
+        tcp: async (h, port) => ({ port, reachable: true, durationMs: 20 }),
+        tls: async (h, port) => ({ port, ok: true, authorized: true, protocol: 'TLSv1.3', durationMs: 50 }),
+        verify: async () => ({ ok: true, configured: true, durationMs: 120 }),
+      },
+    });
+    assert.equal(healthy.ok, true);
+    assert.equal(healthy.diagnosis.code, 'OK');
+  });
+
+  it('enforces admin-only auth on GET /api/admin/smtp-diagnostics and never leaks credentials', async () => {
+    const adminUser = makeUserInstance({ name: 'Admin', email: 'admin-diag@swamybakery.in', password: 'x', role: 'admin', tokenVersion: 0 });
+    const custUser = makeUserInstance({ name: 'Customer', email: 'cust-diag@swamybakery.in', password: 'x', role: 'user', tokenVersion: 0 });
+    const adminToken = jwt.sign({ id: String(adminUser._id), email: adminUser.email, role: 'admin', tv: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const custToken = jwt.sign({ id: String(custUser._id), email: custUser.email, role: 'user', tv: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+
+    // Unauthenticated -> 401
+    const noAuth = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics');
+    assert.equal(noAuth.status, 401);
+
+    // Non-admin customer -> 403
+    const nonAdmin = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics', null, { Authorization: `Bearer ${custToken}` });
+    assert.equal(nonAdmin.status, 403);
+
+    // Admin with unconfigured local host (instantaneous, no external socket required) -> 200 & zero secrets
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_SECURE = 'false';
+    process.env.SMTP_USER = 'secret-admin-sender@gmail.com';
+    process.env.SMTP_PASSWORD = 'ULTRA_SECRET_APP_PASS';
+    delete process.env.EMAIL_FROM;
+
+    const adminRes = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics', null, { Authorization: `Bearer ${adminToken}` });
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.body.success, true);
+    assert.equal(adminRes.body.envPresence.SMTP_HOST, true);
+    assert.equal(adminRes.body.envPresence.SMTP_USER, true);
+    assert.equal(adminRes.body.envPresence.SMTP_PASSWORD, true);
+    assert.equal(adminRes.body.envPresence.EMAIL_FROM, false);
+    assert.ok(adminRes.body.checks.dns);
+    assert.ok(adminRes.body.checks.tcp587);
+    assert.ok(adminRes.body.checks.tcp465);
+    assert.ok(adminRes.body.diagnosis.code);
+    assert.equal(adminRes.text.includes('ULTRA_SECRET_APP_PASS'), false);
+    assert.equal(adminRes.text.includes('secret-admin-sender@gmail.com'), false);
   });
 });
