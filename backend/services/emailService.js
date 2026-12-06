@@ -976,19 +976,30 @@ function wrapBrandedEmail(title, bodyHtml, { preheader = '', badgeText = '' } = 
 }
 
 // ── PASSWORD RESET & SECURITY EMAILS ──────────────────────────
-async function sendPasswordResetOtpEmail({ to, name, otp, expiresMinutes = 5 }) {
+function formatCustomerGreetingName(name, { isAdmin = false } = {}) {
+  if (isAdmin) return null;
+  const raw = String(name || '').trim();
+  if (!raw || /\badmin\b/i.test(raw)) return null;
+  const firstToken = raw.split(/\s+/)[0].replace(/[^A-Za-z0-9'.-]/g, '');
+  if (!firstToken) return null;
+  return firstToken.charAt(0).toUpperCase() + firstToken.slice(1);
+}
+
+async function sendPasswordResetOtpEmail({ to, name, otp, expiresMinutes = 5, isAdmin = false }) {
   const c = BRAND.colors;
-  const safeName = escapeHtml(name || 'Customer');
+  const firstName = formatCustomerGreetingName(name, { isAdmin });
+  const greetingText = firstName ? `Hi ${firstName},` : 'Hi there,';
+  const greetingHtml = firstName ? `Hi <strong>${escapeHtml(firstName)}</strong>,` : 'Hi there,';
   const safeOtp = escapeHtml(otp);
   const subject = 'Swamy Bakery — Your Password Reset Verification Code';
   const text = [
-    `Hi ${name || 'Customer'},`,
+    greetingText,
     '',
-    `Your Swamy Bakery password reset verification code is: ${otp}`,
+    'Use this verification code to reset your Swamy Bakery password:',
     '',
-    `This code expires in ${expiresMinutes} minutes and can only be used once.`,
+    `${otp}`,
     '',
-    'Security Warning: Never share this code with anyone. Swamy Bakery will never ask for your password or OTP over phone or WhatsApp.',
+    `This code is valid for ${expiresMinutes} minutes and can only be used once. If you did not request this, you can safely ignore this email.`,
     '',
     `Need help? Contact ${BRAND.supportEmail} or ${BRAND.supportPhone}.`,
   ].join('\n');
@@ -996,56 +1007,52 @@ async function sendPasswordResetOtpEmail({ to, name, otp, expiresMinutes = 5 }) 
   const html = wrapBrandedEmail(
     'Password Reset Verification Code',
     `
-      <p style="font-size:14px;line-height:1.65;margin:0 0 14px;color:${c.navy};">Hi <strong>${safeName}</strong>,</p>
+      <p style="font-size:14px;line-height:1.65;margin:0 0 12px;color:${c.navy};">${greetingHtml}</p>
       <p style="font-size:14px;line-height:1.65;margin:0 0 18px;color:${c.mutedText};">
-        We received a request to reset your Swamy Bakery account password. Enter the one-time verification code below to continue:
+        Use this verification code to reset your Swamy Bakery password:
       </p>
       <div style="background-color:${c.subtleBg};border:2px dashed ${c.golden};border-radius:12px;padding:18px 16px;text-align:center;margin:0 0 18px;">
         <div class="sb-otp" style="font-size:30px;font-weight:800;letter-spacing:8px;color:${c.navy};font-family:'Courier New',Courier,monospace;">${safeOtp}</div>
       </div>
-      <p style="font-size:13px;line-height:1.6;color:${c.mutedText};margin:0 0 14px;">
-        This code expires in <strong style="color:${c.navy};">${Number(expiresMinutes)} minutes</strong> and can only be used once.
+      <p style="font-size:13px;line-height:1.6;color:${c.mutedText};margin:0;">
+        This code is valid for <strong style="color:${c.navy};">${Number(expiresMinutes)} minutes</strong> and can only be used once. If you didn&rsquo;t request this, you can safely ignore this email.
       </p>
-      <div style="font-size:12px;line-height:1.6;color:${c.dangerText};background-color:${c.dangerBg};border-left:3px solid ${c.orangeRed};padding:11px 14px;border-radius:8px;margin:0;">
-        <strong>Security Warning:</strong> Never share this code with anyone. Swamy Bakery will never ask for your password or OTP over phone or WhatsApp. If you did not request a reset, you can safely ignore this email.
-      </div>
     `,
-    { preheader: `Your Swamy Bakery verification code is ${otp}. Valid for ${expiresMinutes} minutes.`, badgeText: 'Account Security' }
+    { preheader: `Your Swamy Bakery verification code is ${otp}. Valid for ${expiresMinutes} minutes.` }
   );
 
   return sendMail({ to, subject, html, text });
 }
 
-async function sendPasswordChangedEmail({ to, name, action = 'changed' }) {
+async function sendPasswordChangedEmail({ to, name, action = 'changed', isAdmin = false }) {
   const c = BRAND.colors;
-  const safeName = escapeHtml(name || 'Customer');
+  const firstName = formatCustomerGreetingName(name, { isAdmin });
+  const greetingText = firstName ? `Hi ${firstName},` : 'Hi there,';
+  const greetingHtml = firstName ? `Hi <strong>${escapeHtml(firstName)}</strong>,` : 'Hi there,';
   const label = action === 'reset' ? 'reset' : 'changed';
   const subject = `Swamy Bakery — Your Password Was ${label === 'reset' ? 'Reset' : 'Changed'}`;
   const text = [
-    `Hi ${name || 'Customer'},`,
+    greetingText,
     '',
     `This is a confirmation that your Swamy Bakery account password was successfully ${label}.`,
     '',
     'For your security, all previous login sessions have been signed out. Please log in using your new password.',
     '',
-    `If you did not make this change, contact Swamy Bakery immediately at ${BRAND.supportEmail} or ${BRAND.supportPhone}.`,
+    `If you did not make this change, contact Swamy Bakery at ${BRAND.supportEmail} or ${BRAND.supportPhone}.`,
   ].join('\n');
 
   const html = wrapBrandedEmail(
     'Password Security Confirmation',
     `
-      <p style="font-size:14px;line-height:1.65;margin:0 0 12px;color:${c.navy};">Hi <strong>${safeName}</strong>,</p>
+      <p style="font-size:14px;line-height:1.65;margin:0 0 12px;color:${c.navy};">${greetingHtml}</p>
       <p style="font-size:14px;line-height:1.65;margin:0 0 14px;color:${c.mutedText};">
         Your Swamy Bakery account password was successfully <strong style="color:${c.navy};">${escapeHtml(label)}</strong>.
       </p>
-      <p style="font-size:13px;line-height:1.6;color:${c.mutedText};margin:0 0 16px;">
-        For your protection, existing login sessions have been invalidated. Please sign in again using your new password.
+      <p style="font-size:13px;line-height:1.6;color:${c.mutedText};margin:0;">
+        Existing login sessions have been signed out. Please log in again using your new password. If you did not make this change, please contact us at <strong>${BRAND.supportEmail}</strong> or <strong>${BRAND.supportPhone}</strong>.
       </p>
-      <div style="font-size:12px;line-height:1.6;color:${c.dangerText};background-color:${c.dangerBg};border-left:3px solid ${c.orangeRed};padding:11px 14px;border-radius:8px;margin:0;">
-        If you did not perform this action, contact Swamy Bakery immediately at <strong>${BRAND.supportEmail}</strong> or <strong>${BRAND.supportPhone}</strong>.
-      </div>
     `,
-    { preheader: `Your Swamy Bakery account password was ${label}.`, badgeText: 'Security Notice' }
+    { preheader: `Your Swamy Bakery account password was ${label}.` }
   );
 
   return sendMail({ to, subject, html, text });

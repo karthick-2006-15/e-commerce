@@ -263,6 +263,7 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
       name: user.name,
       otp,
       expiresMinutes: 5,
+      isAdmin: user.role === 'admin',
     });
 
     if (!mailRes.sent) {
@@ -443,7 +444,7 @@ userRouter.post('/reset-password', requireDb, async (req, res) => {
       }
     );
 
-    sendPasswordChangedEmail({ to: user.email, name: user.name, action: 'reset' }).catch(() => {});
+    sendPasswordChangedEmail({ to: user.email, name: user.name, action: 'reset', isAdmin: user.role === 'admin' }).catch(() => {});
     res.json({ success: true, message: 'Password reset successfully. Please log in with your new password.' });
   } catch (err) {
     logAuthRecoveryError('reset-password', requestId, err);
@@ -494,7 +495,7 @@ userRouter.post('/change-password', auth, requireDb, async (req, res) => {
     await user.save();
 
     logSecurityEvent({ type: 'admin_action', severity: 'info', req, userId: user._id, detail: 'Password changed' });
-    sendPasswordChangedEmail({ to: user.email, name: user.name, action: 'changed' }).catch(() => {});
+    sendPasswordChangedEmail({ to: user.email, name: user.name, action: 'changed', isAdmin: user.role === 'admin' }).catch(() => {});
     res.json({
       success: true,
       requireReauth: true,

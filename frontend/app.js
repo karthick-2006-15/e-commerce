@@ -3033,7 +3033,7 @@ async function requestPasswordResetOtp(isResend = false) {
     _fpEmail = email;
     document.getElementById('fpStepEmail').style.display = 'none';
     document.getElementById('fpStepOtp').style.display = 'block';
-    document.getElementById('modalSub').textContent = `Enter the 6-digit code sent to ${email}`;
+    document.getElementById('modalSub').textContent = `Enter the 6-digit code sent to ${email} (valid for 5 minutes)`;
     setFpStatus(res.message || 'If an account exists with this email, a verification code will be sent.', 'success');
     startOtpCooldown(res.cooldownSeconds || 60);
   } catch (err) {

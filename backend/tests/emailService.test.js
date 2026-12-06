@@ -1158,41 +1158,43 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.equal(healthy.diagnosis.code, 'OK');
   });
 
-  it('enforces admin-only auth on GET /api/admin/smtp-diagnostics and never leaks credentials', async () => {
-    const adminUser = makeUserInstance({ name: 'Admin', email: 'admin-diag@swamybakery.in', password: 'x', role: 'admin', tokenVersion: 0 });
-    const custUser = makeUserInstance({ name: 'Customer', email: 'cust-diag@swamybakery.in', password: 'x', role: 'user', tokenVersion: 0 });
+  it('removes temporary /api/admin/smtp-diagnostics route and renders clean customer OTP greeting without security warning box', async () => {
+    const adminUser = makeUserInstance({ name: 'Swamy Bakery Admin', email: 'admin-diag@swamybakery.in', password: 'x', role: 'admin', tokenVersion: 0 });
     const adminToken = jwt.sign({ id: String(adminUser._id), email: adminUser.email, role: 'admin', tv: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
-    const custToken = jwt.sign({ id: String(custUser._id), email: custUser.email, role: 'user', tv: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
 
-    // Unauthenticated -> 401
-    const noAuth = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics');
-    assert.equal(noAuth.status, 401);
+    // Temporary diagnostic endpoint must now return 404
+    const removedRes = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics', null, { Authorization: `Bearer ${adminToken}` });
+    assert.equal(removedRes.status, 404);
 
-    // Non-admin customer -> 403
-    const nonAdmin = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics', null, { Authorization: `Bearer ${custToken}` });
-    assert.equal(nonAdmin.status, 403);
+    // Verify clean OTP email formatting (customer first name, neutral greeting for admin, no red warning box)
+    const captured = [];
+    emailService.setEmailTransportForTest(async (msg) => {
+      captured.push(msg);
+      return { sent: true, messageId: `clean-${captured.length}` };
+    });
 
-    // Admin with unconfigured local host (instantaneous, no external socket required) -> 200 & zero secrets
-    process.env.SMTP_HOST = '127.0.0.1';
-    process.env.SMTP_PORT = '587';
-    process.env.SMTP_SECURE = 'false';
-    process.env.SMTP_USER = 'secret-admin-sender@gmail.com';
-    process.env.SMTP_PASSWORD = 'ULTRA_SECRET_APP_PASS';
-    delete process.env.EMAIL_FROM;
+    await emailService.sendPasswordResetOtpEmail({
+      to: 'customer@example.com',
+      name: 'karthick thangadurai',
+      otp: '123456',
+      expiresMinutes: 5,
+      isAdmin: false,
+    });
+    assert.match(captured[0].html, /Hi <strong>Karthick<\/strong>,/);
+    assert.match(captured[0].text, /^Hi Karthick,/);
+    assert.equal(captured[0].html.includes('Security Warning'), false);
+    assert.equal(captured[0].text.includes('Security Warning'), false);
 
-    const adminRes = await httpReq(testServer, 'GET', '/api/admin/smtp-diagnostics', null, { Authorization: `Bearer ${adminToken}` });
-    assert.equal(adminRes.status, 200);
-    assert.equal(adminRes.body.success, true);
-    assert.equal(adminRes.body.envPresence.SMTP_HOST, true);
-    assert.equal(adminRes.body.envPresence.SMTP_USER, true);
-    assert.equal(adminRes.body.envPresence.SMTP_PASSWORD, true);
-    assert.equal(adminRes.body.envPresence.EMAIL_FROM, false);
-    assert.ok(adminRes.body.checks.dns);
-    assert.ok(adminRes.body.checks.tcp587);
-    assert.ok(adminRes.body.checks.tcp465);
-    assert.ok(adminRes.body.diagnosis.code);
-    assert.equal(adminRes.text.includes('ULTRA_SECRET_APP_PASS'), false);
-    assert.equal(adminRes.text.includes('secret-admin-sender@gmail.com'), false);
+    await emailService.sendPasswordResetOtpEmail({
+      to: 'admin@example.com',
+      name: 'Swamy Bakery Admin',
+      otp: '654321',
+      expiresMinutes: 5,
+      isAdmin: true,
+    });
+    assert.match(captured[1].html, /Hi there,/);
+    assert.equal(captured[1].html.includes('Admin'), false);
+    assert.equal(captured[1].text.includes('Admin'), false);
   });
 
   it('delivers OTP and order emails via Brevo HTTPS API (POST /v3/smtp/email) when BREVO_API_KEY is configured', async () => {
