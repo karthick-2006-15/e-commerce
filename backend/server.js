@@ -279,7 +279,17 @@ app.use('/vendor', express.static(path.join(__dirname, '../frontend/vendor'), { 
 app.use('/assets', express.static(path.join(__dirname, '../frontend/assets'), { maxAge: '30d', immutable: true }));
 // Persistent MongoDB MediaAsset fallback for any /assets/products/:filename missing from ephemeral Render disk
 app.get('/assets/products/:filename', (req, res) => serveMediaFilename(req.params.filename, req, res));
-app.use(express.static(path.join(__dirname, '../frontend'), { maxAge: 0 }));
+app.use(express.static(path.join(__dirname, '../frontend'), {
+  maxAge: 0,
+  setHeaders: (res, filePath) => {
+    const reqUrl = String(res.req?.originalUrl || res.req?.url || '');
+    if (/\.(js|css)$/i.test(filePath) && /[?&]v=\d+/i.test(reqUrl)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (/\.(webp|png|jpg|jpeg|svg|ico)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+    }
+  },
+}));
 
 // ─── 404 Handler for API only, otherwise serve index.html ─────
 app.use('/api', (req, res) => {

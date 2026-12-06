@@ -12,6 +12,7 @@ let _srTokenExpiry = null;
 let _loginInProgress = null;
 let _cachedPickupLocation = null;
 let _testShiprocketSyncHandler = null;
+const _inFlightShiprocketSync = new Map();
 
 /**
  * Dependency-injection override for automated tests so tests NEVER call the real Shiprocket API.
@@ -188,6 +189,24 @@ function mapShiprocketStatusToOrderStatus(srStatus) {
  * Idempotently synchronize an eligible confirmed MongoDB Order to Shiprocket.
  */
 async function syncOrderToShiprocket(orderId, { force = false } = {}) {
+  const lockKey = String(orderId || '').trim();
+  if (lockKey && _inFlightShiprocketSync.has(lockKey)) {
+    return _inFlightShiprocketSync.get(lockKey);
+  }
+  const runPromise = _executeSyncOrderToShiprocket(orderId, { force });
+  if (lockKey) {
+    _inFlightShiprocketSync.set(lockKey, runPromise);
+  }
+  try {
+    return await runPromise;
+  } finally {
+    if (lockKey && _inFlightShiprocketSync.get(lockKey) === runPromise) {
+      _inFlightShiprocketSync.delete(lockKey);
+    }
+  }
+}
+
+async function _executeSyncOrderToShiprocket(orderId, { force = false } = {}) {
   const order = await Order.findOne({ orderId });
   if (!order) {
     const err = new Error(`Order ${orderId} not found`);

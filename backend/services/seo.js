@@ -544,6 +544,16 @@ function canonicalHostRedirect(req, res, next) {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase().split(',')[0].trim();
   const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').toLowerCase().split(',')[0].trim();
 
+  if (host === 'api.swamybakery.in') {
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    if (!String(req.path || '').startsWith('/api/')) {
+      return res.redirect(301, `${SITE_ORIGIN}${req.originalUrl}`);
+    }
+    return next();
+  }
+  if (host.endsWith('.flarelax.space') || host.endsWith('.onrender.com')) {
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+  }
   if (host === 'www.swamybakery.in') {
     return res.redirect(301, `${SITE_ORIGIN}${req.originalUrl}`);
   }
@@ -889,11 +899,14 @@ ${itemsXml}
       const slug = category ? (category.slug || Category.slugify(category.name)) : rawSlug;
       const isKumari = slug === 'kumari-special';
       const internalName = category?.name || (isKumari ? 'Kumari Special' : rawSlug.replace(/-/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()));
-      const heading = category?.displayHeading || (isKumari ? 'Kanyakumari Special' : internalName);
-      const title = category?.seoTitle || (isKumari ? KUMARI_SPECIAL_DEFAULTS.seoTitle : `${internalName} Online | Swamy Bakery Kanyakumari`);
+      const displayName = /[A-Z]/.test(internalName)
+        ? internalName
+        : internalName.replace(/\b\w/g, ch => ch.toUpperCase());
+      const heading = category?.displayHeading || (isKumari ? 'Kanyakumari Special' : displayName);
+      const title = category?.seoTitle || (isKumari ? KUMARI_SPECIAL_DEFAULTS.seoTitle : `${displayName} Online | Swamy Bakery Kanyakumari`);
       const desc = category?.seoDescription || (isKumari
         ? KUMARI_SPECIAL_DEFAULTS.seoDescription
-        : `Order authentic fresh ${internalName} online from Swamy Bakery in Monday Market, Neyyoor, Kanyakumari.`);
+        : `Order authentic fresh ${displayName} online from Swamy Bakery in Monday Market, Neyyoor, Kanyakumari.`);
       const canonical = `${SITE_ORIGIN}/category/${slug}`;
       const ogImage = toAbsoluteUrl(category?.image || (isKumari ? '/assets/hero-kanyakumari.webp' : '/logo.png'));
 

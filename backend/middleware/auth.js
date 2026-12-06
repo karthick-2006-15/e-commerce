@@ -36,12 +36,18 @@ const isAdmin = (req, res, next) => {
   }
 };
 
-const optionalAuth = (req, res, next) => {
+const optionalAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded.tv !== undefined && mongoose.connection.readyState === 1) {
+        const user = await User.findById(decoded.id, 'tokenVersion').lean();
+        if (!user || (user.tokenVersion || 0) !== decoded.tv) {
+          return next();
+        }
+      }
       req.user = decoded;
     }
   } catch (err) {}

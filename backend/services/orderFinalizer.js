@@ -357,7 +357,10 @@ async function finalizePaidSession({
     }
   }
   if (order.couponCode) {
-    await Coupon.findOneAndUpdate({ code: order.couponCode }, { $inc: { uses: 1 } }).catch(() => {});
+    await Coupon.findOneAndUpdate(
+      { code: order.couponCode, $expr: { $lt: ['$uses', '$maxUses'] } },
+      { $inc: { uses: 1 } }
+    ).catch(() => {});
   }
 
   // 7. Trigger Shiprocket synchronization (non-fatal: paid order is preserved even if Shiprocket is down;

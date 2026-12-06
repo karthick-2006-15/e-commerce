@@ -4,7 +4,7 @@ const router  = express.Router();
 const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
-const { auth, isAdmin } = require('../middleware/auth');
+const { auth, optionalAuth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const { isBase64Image, isSafeImage, persistImageWithMeta, deleteStoredImageIfUnreferenced } = require('../utils/imageStorage');
 const { getCache, setCache, invalidateCache } = require('../utils/cache');
@@ -119,9 +119,10 @@ async function resolveCategoriesForWrite({ categories, category }, isUpdate = fa
 }
 
 // ── GET ALL PRODUCTS (Cached + Paginated + Multi-Category) ───
-router.get('/', requireDb, async (req, res) => {
+router.get('/', optionalAuth, requireDb, async (req, res) => {
   try {
     const { category, search, minPrice, maxPrice, sortBy, includeInactive } = req.query;
+    const allowInactive = includeInactive === 'true' && req.user?.role === 'admin';
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 100));
     const skip = (page - 1) * limit;
@@ -132,7 +133,7 @@ router.get('/', requireDb, async (req, res) => {
       minPrice: minPrice || '',
       maxPrice: maxPrice || '',
       sortBy: sortBy || '',
-      includeInactive: includeInactive || '',
+      includeInactive: allowInactive ? 'true' : '',
       page,
       limit,
     })}`;
@@ -144,7 +145,7 @@ router.get('/', requireDb, async (req, res) => {
     }
 
     const andClauses = [];
-    if (includeInactive !== 'true') {
+    if (!allowInactive) {
       andClauses.push({ active: { $ne: false } });
     }
 
