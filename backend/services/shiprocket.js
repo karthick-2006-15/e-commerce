@@ -1,7 +1,9 @@
 const axios = require('axios');
 const Order = require('../models/Order');
+const { getCache, setCache } = require('../utils/cache');
 
 const SHIPROCKET_BASE = 'https://apiv2.shiprocket.in/v1/external';
+const SERVICEABILITY_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 let _srToken = null;
 let _srTokenExpiry = null;
@@ -45,7 +47,7 @@ async function getSRToken(forceRefresh = false) {
     throw new Error('SHIPROCKET_EMAIL or SHIPROCKET_PASSWORD is not configured');
   }
 
-  _loginInProgress = axios.post(`${SHIPROCKET_BASE}/auth/login`, { email, password })
+  _loginInProgress = axios.post(`${SHIPROCKET_BASE}/auth/login`, { email, password }, { timeout: 5000 })
     .then(res => {
       _srToken = res.data.token;
       _srTokenExpiry = Date.now() + 23 * 60 * 60 * 1000;
@@ -74,6 +76,7 @@ async function getPickupLocation(token) {
   try {
     const res = await axios.get(`${SHIPROCKET_BASE}/settings/company/pickup`, {
       headers: { Authorization: `Bearer ${token}` },
+      timeout: 5000,
     });
     const list = res.data?.data?.shipping_address || [];
     const primary = list.find(a => a.is_primary_location && a.status === 1) || list.find(a => a.status === 1) || list[0];
@@ -259,6 +262,7 @@ async function syncOrderToShiprocket(orderId, { force = false } = {}) {
     try {
       res = await axios.post(`${SHIPROCKET_BASE}/orders/create/adhoc`, payload, {
         headers: { Authorization: `Bearer ${token}` },
+        timeout: 8000,
       });
     } catch (err) {
       if (err.response?.status === 401) {
@@ -266,6 +270,7 @@ async function syncOrderToShiprocket(orderId, { force = false } = {}) {
         token = await getSRToken(true);
         res = await axios.post(`${SHIPROCKET_BASE}/orders/create/adhoc`, payload, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: 8000,
         });
       } else {
         throw err;
@@ -346,8 +351,21 @@ async function refreshOrderShipmentStatus(orderId) {
   return order;
 }
 
+function getServiceabilityCacheKey(pincode, weight = 0.5) {
+  const cleanPin = String(pincode || '').replace(/\D/g, '');
+  const bucket = Math.max(0.5, Math.ceil((Number(weight) || 0.5) * 2) / 2);
+  return `shiprocket:serviceability:${cleanPin}:${bucket}`;
+}
+
+function getCachedPincodeServiceability(pincode, weight = 0.5) {
+  const cleanPin = String(pincode || '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(cleanPin)) return null;
+  return getCache(getServiceabilityCacheKey(cleanPin, weight)) || null;
+}
+
 /**
  * Check prepaid courier serviceability from Kanyakumari bakery pickup (629802) to destination pincode.
+ * Uses a 10-minute in-memory TTL cache to eliminate redundant Shiprocket API latency.
  */
 async function checkPincodeServiceability(pincode, weight = 0.5) {
   const cleanPin = String(pincode || '').replace(/\D/g, '');
@@ -356,6 +374,10 @@ async function checkPincodeServiceability(pincode, weight = 0.5) {
     err.statusCode = 400;
     throw err;
   }
+  const cacheKey = getServiceabilityCacheKey(cleanPin, weight);
+  const cached = getCache(cacheKey);
+  if (cached) return { ...cached, cached: true };
+
   const pickupPostcode = String(process.env.BAKERY_PINCODE || '629802').trim();
   const safeWeight = Math.max(0.2, Number(weight) || 0.5);
 
@@ -368,7 +390,7 @@ async function checkPincodeServiceability(pincode, weight = 0.5) {
       cod:               0, // Prepaid only (Razorpay)
     },
     headers: { Authorization: `Bearer ${token}` },
-    timeout: 8000,
+    timeout: 6000,
   });
 
   const couriers = (r.data?.data?.available_courier_companies || []).map(c => ({
@@ -381,7 +403,7 @@ async function checkPincodeServiceability(pincode, weight = 0.5) {
   })).sort((a, b) => a.freightCharge - b.freightCharge);
 
   const cheapest = couriers[0] || null;
-  return {
+  const result = {
     pickupPincode:     pickupPostcode,
     pincode:           cleanPin,
     deliveryAvailable: couriers.length > 0,
@@ -391,6 +413,8 @@ async function checkPincodeServiceability(pincode, weight = 0.5) {
     courierName:       cheapest ? cheapest.name : null,
     couriers:          couriers.slice(0, 5),
   };
+  setCache(cacheKey, result, SERVICEABILITY_CACHE_TTL_MS);
+  return result;
 }
 
 module.exports = {
@@ -405,5 +429,6 @@ module.exports = {
   mapShiprocketStatusToOrderStatus,
   syncOrderToShiprocket,
   refreshOrderShipmentStatus,
+  getCachedPincodeServiceability,
   checkPincodeServiceability,
 };

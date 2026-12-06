@@ -10,6 +10,7 @@ const { sendOrderStatusPush } = require('../services/push');
 const { sendAdminAlert } = require('../services/adminPush');
 const { verifyPaymentSignature, getRazorpayClient } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
+const { getRequestId, classifyCheckoutError, logCheckoutEvent } = require('../utils/checkoutLogger');
 
 const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_delivery', 'delivered', 'cancelled'];
 
@@ -17,10 +18,14 @@ const cleanPhone = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
 
 // ── VERIFY RAZORPAY PAYMENT & FINALIZE CONFIRMED ORDER ────────
 orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
-  try {
-    const { payment, sessionId } = req.body || {};
+  const reqStart = Date.now();
+  const requestId = getRequestId(req, res);
+  const { payment, sessionId } = req.body || {};
+  const isRetry = String(req.headers['x-checkout-retry'] || '').toLowerCase() === 'true';
 
+  try {
     if (payment?.method && String(payment.method).toLowerCase() === 'cod') {
+      logCheckoutEvent({ requestId, sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: 'COD rejected' });
       return res.status(400).json({
         success: false,
         message: 'Cash on Delivery (COD) is not supported. Please complete payment using Razorpay.',
@@ -34,6 +39,7 @@ orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
       !payment.razorpay_payment_id ||
       !payment.razorpay_signature
     ) {
+      logCheckoutEvent({ requestId, sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: 'Missing payment fields' });
       return res.status(400).json({
         success: false,
         message: 'Verified Razorpay payment details are required to confirm an order.',
@@ -45,15 +51,18 @@ orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
       : { razorpayOrderId: String(payment.razorpay_order_id).trim() };
     const session = await PaymentSession.findOne(sessionQuery);
     if (!session) {
+      logCheckoutEvent({ requestId, sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 404, errorCategory: 'validation', retried: isRetry, detail: 'Payment session not found' });
       return res.status(404).json({ success: false, message: 'Payment session not found' });
     }
 
     if (session.userId && (!req.user || (String(session.userId) !== String(req.user.id) && req.user.role !== 'admin'))) {
+      logCheckoutEvent({ requestId, sessionId: session.sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 403, errorCategory: 'auth', retried: isRetry, detail: 'Session owner mismatch' });
       return res.status(403).json({ success: false, message: 'Not authorized to verify this payment session' });
     }
 
     if (session.razorpayOrderId !== payment.razorpay_order_id) {
       logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Razorpay order ID mismatch for session ${session.sessionId}` });
+      logCheckoutEvent({ requestId, sessionId: session.sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: 'Razorpay order ID mismatch' });
       return res.status(400).json({ success: false, message: 'Razorpay order ID mismatch' });
     }
 
@@ -63,6 +72,7 @@ orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
       razorpay_signature: payment.razorpay_signature,
     })) {
       logSecurityEvent({ type: 'payment_signature_failed', severity: 'critical', req, detail: `Invalid payment signature for session ${session.sessionId}` });
+      logCheckoutEvent({ requestId, sessionId: session.sessionId, endpoint: '/api/orders', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'razorpay', retried: isRetry, detail: 'Signature verification failed' });
       return res.status(400).json({ success: false, message: 'Payment signature verification failed' });
     }
 
@@ -73,10 +83,33 @@ orderRouter.post('/', optionalAuth, requireDb, async (req, res) => {
       req,
     });
 
-    return res.json({ success: true, order, alreadyConfirmed });
+    logCheckoutEvent({
+      requestId,
+      sessionId: session.sessionId,
+      attemptKey: session.idempotencyKey,
+      endpoint: '/api/orders',
+      durationMs: Date.now() - reqStart,
+      status: 200,
+      errorCategory: 'ok',
+      retried: isRetry || alreadyConfirmed,
+      detail: alreadyConfirmed ? 'Already confirmed' : `Order ${order.orderId} finalized`,
+    });
+
+    return res.json({ success: true, requestId, order, alreadyConfirmed });
   } catch (err) {
+    const status = err.statusCode || 500;
+    logCheckoutEvent({
+      requestId,
+      sessionId,
+      endpoint: '/api/orders',
+      durationMs: Date.now() - reqStart,
+      status,
+      errorCategory: classifyCheckoutError(err, status),
+      retried: isRetry,
+      detail: err.message,
+    });
     console.error('Order verification error:', err);
-    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+    res.status(status).json({ success: false, requestId, message: err.message });
   }
 });
 

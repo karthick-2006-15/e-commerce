@@ -53,9 +53,8 @@ async function calculateOrderTotals(items, couponCode) {
     throw err;
   }
 
-  let subtotal = 0;
-  const validatedItems = [];
-
+  // Validate product IDs upfront and batch-load all Products + optional Coupon in ONE parallel round-trip
+  const requestedIds = [];
   for (const item of items) {
     const productId = item.id || item._id;
     if (!productId) {
@@ -63,8 +62,28 @@ async function calculateOrderTotals(items, couponCode) {
       err.statusCode = 400;
       throw err;
     }
+    requestedIds.push(String(productId));
+  }
+  const uniqueIds = [...new Set(requestedIds)];
+  const trimmedCode = couponCode && String(couponCode).trim()
+    ? String(couponCode).trim().toUpperCase()
+    : null;
 
-    const product = await Product.findById(productId);
+  const [foundProducts, couponDoc] = await Promise.all([
+    Product.find({ _id: { $in: uniqueIds } })
+      .select('_id name price pricePerKg stock image active')
+      .lean(),
+    trimmedCode ? Coupon.findOne({ code: trimmedCode, active: true }).lean() : Promise.resolve(null),
+  ]);
+
+  const productById = new Map(foundProducts.map(p => [String(p._id), p]));
+
+  let subtotal = 0;
+  const validatedItems = [];
+
+  for (const item of items) {
+    const productId = String(item.id || item._id);
+    const product = productById.get(productId);
     if (!product) {
       const err = new Error(`Product ${item.name || productId} not found`);
       err.statusCode = 404;
@@ -108,9 +127,8 @@ async function calculateOrderTotals(items, couponCode) {
 
   let discount = 0;
   let appliedCode = null;
-  if (couponCode && String(couponCode).trim()) {
-    const code = String(couponCode).trim().toUpperCase();
-    const coupon = await Coupon.findOne({ code, active: true });
+  if (trimmedCode) {
+    const coupon = couponDoc;
     if (!coupon) {
       const err = new Error('Invalid or inactive coupon code');
       err.statusCode = 400;
@@ -122,14 +140,14 @@ async function calculateOrderTotals(items, couponCode) {
       throw err;
     }
     if (coupon.min && subtotal < coupon.min) {
-      const err = new Error(`Minimum order ₹${coupon.min} required for ${code}`);
+      const err = new Error(`Minimum order ₹${coupon.min} required for ${trimmedCode}`);
       err.statusCode = 400;
       throw err;
     }
     discount = coupon.type === 'percent'
       ? Math.round((subtotal * coupon.discount) / 100)
       : Math.min(coupon.discount, subtotal);
-    appliedCode = code;
+    appliedCode = trimmedCode;
   }
 
   const deliveryCharge = subtotal >= 499 ? 0 : 49;

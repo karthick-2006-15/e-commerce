@@ -7,7 +7,7 @@ const Order = require('../models/Order');
 const PaymentSession = require('../models/PaymentSession');
 const PaymentAuditLog = require('../models/PaymentAuditLog');
 const { calculateOrderTotals } = require('../utils/pricing');
-const { checkPincodeServiceability, parseItemWeightKg } = require('../services/shiprocket');
+const { getCachedPincodeServiceability, parseItemWeightKg } = require('../services/shiprocket');
 const { finalizePaidSession } = require('../services/orderFinalizer');
 const {
   recordAuditLog,
@@ -18,10 +18,12 @@ const {
 const {
   getRazorpayConfig,
   getRazorpayClient,
+  withRazorpayTimeout,
   formatRazorpayError,
   verifyWebhookSignature,
 } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
+const { getRequestId, classifyCheckoutError, logCheckoutEvent } = require('../utils/checkoutLogger');
 
 function validateAddress(address) {
   if (!address || typeof address !== 'object') return 'Delivery address is required';
@@ -36,88 +38,118 @@ function validateAddress(address) {
 
 // ── CREATE TEMPORARY PAYMENT SESSION + RAZORPAY ORDER ─────────
 router.post('/create-order', optionalAuth, async (req, res) => {
+  const reqStart = Date.now();
+  const requestId = getRequestId(req, res);
+  const { orderData } = req.body || {};
+  const idempotencyKey = (orderData?.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim() || null;
+  const isRetry = String(req.headers['x-checkout-retry'] || '').toLowerCase() === 'true';
+  const timings = {};
+
   try {
-    const { orderData } = req.body || {};
     if (!orderData || !Array.isArray(orderData.items) || !orderData.items.length) {
+      logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: 'Empty items' });
       return res.status(400).json({ success: false, message: 'Invalid order data' });
     }
     if (orderData.paymentMethod && String(orderData.paymentMethod).toLowerCase() === 'cod') {
+      logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: 'COD rejected' });
       return res.status(400).json({ success: false, message: 'Cash on Delivery (COD) is not supported. Please pay online via Razorpay.' });
     }
 
     const addrErr = validateAddress(orderData.address);
     if (addrErr) {
+      logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: addrErr });
       return res.status(400).json({ success: false, message: addrErr });
     }
     const mongoose = require('mongoose');
     if (mongoose.connection.readyState !== 1) {
+      logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 503, errorCategory: 'mongodb', retried: isRetry, detail: 'MongoDB not ready' });
       return res.status(503).json({ success: false, message: 'Database service temporarily unavailable. Please try again shortly.' });
     }
 
-    const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } =
-      await calculateOrderTotals(orderData.items, orderData.couponCode);
+    const tPricing = Date.now();
+    const [totals, existingSession] = await Promise.all([
+      calculateOrderTotals(orderData.items, orderData.couponCode),
+      idempotencyKey ? PaymentSession.findOne({ idempotencyKey }) : Promise.resolve(null),
+    ]);
+    timings.pricingAndIdemMs = Date.now() - tPricing;
 
-    // Revalidate destination pincode serviceability via Shiprocket if configured
-    if (process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD) {
-      try {
-        const totalWeightKg = Math.max(
-          0.2,
-          Number(validatedItems.reduce((sum, i) => sum + parseItemWeightKg(i.weight) * (i.qty || 1), 0).toFixed(2))
-        );
-        const srCheck = await checkPincodeServiceability(orderData.address.pincode, totalWeightKg);
-        if (!srCheck.deliveryAvailable) {
-          return res.status(400).json({
-            success: false,
-            message: `Sorry, courier delivery is currently unavailable for pincode ${orderData.address.pincode}.`,
-          });
-        }
-      } catch (srErr) {
-        if (srErr.statusCode === 400) {
-          return res.status(400).json({ success: false, message: srErr.message });
-        }
-        console.warn('Shiprocket checkout serviceability check failed:', srErr.message);
-      }
+    const { validatedItems, subtotal, discount, couponCode, deliveryCharge, total } = totals;
+
+    // Fast non-blocking serviceability check: ONLY consult in-memory cache (0ms).
+    // Never block Razorpay order creation on a live Shiprocket HTTP round-trip (up to 8-15s).
+    const totalWeightKg = Math.max(
+      0.2,
+      Number(validatedItems.reduce((sum, i) => sum + parseItemWeightKg(i.weight) * (i.qty || 1), 0).toFixed(2))
+    );
+    const cachedSr = getCachedPincodeServiceability(orderData.address.pincode, totalWeightKg);
+    if (cachedSr && cachedSr.deliveryAvailable === false) {
+      logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'shiprocket', retried: isRetry, timings, detail: 'Cached unserviceable pincode' });
+      return res.status(400).json({
+        success: false,
+        message: `Sorry, courier delivery is currently unavailable for pincode ${orderData.address.pincode}.`,
+      });
     }
 
     const { keyId, mode } = getRazorpayConfig();
-    const idempotencyKey = (orderData.idempotencyKey || req.headers['x-idempotency-key'] || '').toString().trim() || null;
 
-    if (idempotencyKey) {
-      const existing = await PaymentSession.findOne({ idempotencyKey });
-      if (existing) {
-        if (existing.status === 'paid' && existing.orderId) {
-          logSecurityEvent({ type: 'duplicate_payment_attempt', severity: 'warning', req, detail: `Duplicate checkout for confirmed order ${existing.orderId}` });
-          return res.status(409).json({
-            success: false,
-            message: 'Order already placed for this checkout session',
-            mongoOrderId: existing.orderId,
-            sessionId: existing.sessionId,
-          });
-        }
-        if (existing.status === 'created' && existing.total === total && existing.razorpayOrderId) {
-          return res.json({
-            success: true,
-            idempotentReplay: true,
-            sessionId: existing.sessionId,
-            razorpayOrderId: existing.razorpayOrderId,
-            amount: existing.total,
-            razorpayKeyId: keyId,
-            razorpayMode: mode,
-          });
-        }
+    if (existingSession) {
+      if (existingSession.status === 'paid' && existingSession.orderId) {
+        logSecurityEvent({ type: 'duplicate_payment_attempt', severity: 'warning', req, detail: `Duplicate checkout for confirmed order ${existingSession.orderId}` });
+        logCheckoutEvent({ requestId, sessionId: existingSession.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 409, errorCategory: 'conflict', retried: isRetry, timings, detail: 'Already paid order' });
+        return res.status(409).json({
+          success: false,
+          alreadyConfirmed: true,
+          message: 'Order already placed for this checkout session',
+          mongoOrderId: existingSession.orderId,
+          sessionId: existingSession.sessionId,
+        });
+      }
+      if (existingSession.status === 'processing') {
+        logCheckoutEvent({ requestId, sessionId: existingSession.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 409, errorCategory: 'conflict', retried: isRetry, timings, detail: 'Payment finalizing' });
+        return res.status(409).json({
+          success: false,
+          processing: true,
+          message: 'Your payment is currently being confirmed. Please wait a moment.',
+          sessionId: existingSession.sessionId,
+          razorpayOrderId: existingSession.razorpayOrderId,
+        });
+      }
+      if (existingSession.status === 'created' && existingSession.total === total && existingSession.razorpayOrderId) {
+        // Keep address & deliverySlot fresh if customer edited them before retrying
+        await PaymentSession.updateOne(
+          { _id: existingSession._id, status: 'created' },
+          { $set: { address: orderData.address, deliverySlot: orderData.deliverySlot || '' } }
+        ).catch(() => {});
+        logCheckoutEvent({ requestId, sessionId: existingSession.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 200, errorCategory: 'ok', retried: true, timings, detail: 'Idempotent replay' });
+        return res.json({
+          success: true,
+          idempotentReplay: true,
+          requestId,
+          sessionId: existingSession.sessionId,
+          razorpayOrderId: existingSession.razorpayOrderId,
+          amount: existingSession.total,
+          razorpayKeyId: keyId,
+          razorpayMode: mode,
+        });
       }
     }
 
     const instance = getRazorpayClient();
     const sessionId = `PS-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-    const rzpOrder = await instance.orders.create({
-      amount: Math.round(total * 100),
-      currency: 'INR',
-      receipt: sessionId,
-    });
+    const tRzp = Date.now();
+    const rzpOrder = await withRazorpayTimeout(
+      instance.orders.create({
+        amount: Math.round(total * 100),
+        currency: 'INR',
+        receipt: sessionId,
+      }),
+      15000
+    );
+    timings.razorpayMs = Date.now() - tRzp;
 
     let session;
+    const tSave = Date.now();
     try {
       session = await PaymentSession.create({
         sessionId,
@@ -146,9 +178,11 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       if (createErr.code === 11000 && idempotencyKey) {
         const raced = await PaymentSession.findOne({ idempotencyKey });
         if (raced && raced.razorpayOrderId) {
+          logCheckoutEvent({ requestId, sessionId: raced.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 200, errorCategory: 'ok', retried: true, timings, detail: 'Concurrent idempotent replay' });
           return res.json({
             success: true,
             idempotentReplay: true,
+            requestId,
             sessionId: raced.sessionId,
             razorpayOrderId: raced.razorpayOrderId,
             amount: raced.total,
@@ -159,10 +193,24 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       }
       throw createErr;
     }
+    timings.dbSaveMs = Date.now() - tSave;
+
+    logCheckoutEvent({
+      requestId,
+      sessionId: session.sessionId,
+      attemptKey: idempotencyKey,
+      endpoint: '/api/payments/create-order',
+      durationMs: Date.now() - reqStart,
+      status: 200,
+      errorCategory: 'ok',
+      retried: isRetry,
+      timings,
+    });
 
     // IMPORTANT: No Order is created yet. Order is ONLY created after verified payment!
     res.json({
       success: true,
+      requestId,
       sessionId: session.sessionId,
       razorpayOrderId: rzpOrder.id,
       amount: total,
@@ -170,9 +218,100 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       razorpayMode: mode,
     });
   } catch (err) {
-    const formatted = formatRazorpayError(err);
-    console.error('Razorpay Order Creation Error:', formatted.message);
-    res.status(formatted.statusCode).json({ success: false, message: formatted.message });
+    const formatted = err.statusCode === 504
+      ? { statusCode: 504, message: err.message }
+      : formatRazorpayError(err);
+    const errorCategory = classifyCheckoutError(err, formatted.statusCode);
+    logCheckoutEvent({
+      requestId,
+      attemptKey: idempotencyKey,
+      endpoint: '/api/payments/create-order',
+      durationMs: Date.now() - reqStart,
+      status: formatted.statusCode,
+      errorCategory,
+      retried: isRetry,
+      timings,
+      detail: formatted.message,
+    });
+    res.status(formatted.statusCode).json({
+      success: false,
+      requestId,
+      errorCategory,
+      message: formatted.message,
+    });
+  }
+});
+
+// ── FAST DB-ONLY CHECKOUT ATTEMPT STATUS (Safe Retry Guard) ───
+router.get('/session-status', optionalAuth, requireDb, async (req, res) => {
+  const reqStart = Date.now();
+  const requestId = getRequestId(req, res);
+  const idempotencyKey = String(req.query.idempotencyKey || '').trim();
+  const sessionId = String(req.query.sessionId || '').trim();
+  if (!idempotencyKey && !sessionId) {
+    return res.status(400).json({ success: false, message: 'idempotencyKey or sessionId is required' });
+  }
+
+  try {
+    const query = idempotencyKey ? { idempotencyKey } : { sessionId };
+    const session = await PaymentSession.findOne(query)
+      .select('sessionId idempotencyKey razorpayOrderId total status orderId userId mode')
+      .lean();
+    if (!session) {
+      return res.json({ success: true, found: false, requestId });
+    }
+
+    const isOwner = req.user && session.userId && String(session.userId) === String(req.user.id);
+    const isAdminUser = req.user && req.user.role === 'admin';
+    const idemMatch = Boolean(idempotencyKey && session.idempotencyKey && idempotencyKey === session.idempotencyKey);
+    if (!isOwner && !isAdminUser && !idemMatch) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view this checkout attempt' });
+    }
+
+    let order = null;
+    if (session.status === 'paid' && session.orderId) {
+      order = await Order.findOne({ orderId: session.orderId }).lean();
+    }
+
+    const { keyId, mode } = getRazorpayConfig();
+    logCheckoutEvent({
+      requestId,
+      sessionId: session.sessionId,
+      attemptKey: idempotencyKey || sessionId,
+      endpoint: '/api/payments/session-status',
+      method: 'GET',
+      durationMs: Date.now() - reqStart,
+      status: 200,
+      errorCategory: 'ok',
+    });
+
+    res.json({
+      success: true,
+      found: true,
+      requestId,
+      sessionId: session.sessionId,
+      razorpayOrderId: session.razorpayOrderId,
+      amount: session.total,
+      status: session.status,
+      orderId: session.orderId || null,
+      alreadyConfirmed: Boolean(session.status === 'paid' && order),
+      order,
+      razorpayKeyId: keyId,
+      razorpayMode: session.mode || mode,
+    });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    logCheckoutEvent({
+      requestId,
+      attemptKey: idempotencyKey || sessionId,
+      endpoint: '/api/payments/session-status',
+      method: 'GET',
+      durationMs: Date.now() - reqStart,
+      status,
+      errorCategory: classifyCheckoutError(err, status),
+      detail: err.message,
+    });
+    res.status(status).json({ success: false, requestId, message: err.message });
   }
 });
 

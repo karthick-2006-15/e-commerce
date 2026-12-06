@@ -359,21 +359,44 @@ async function finalizePaidSession({
   }
 
   // 7. Trigger Shiprocket synchronization (non-fatal: paid order is preserved even if Shiprocket is down;
-  //    test-mode payment orders are automatically skipped inside syncOrderToShiprocket)
+  //    test-mode payment orders are automatically skipped inside syncOrderToShiprocket).
+  //    In production, bound inline wait to 6s so a sluggish Shiprocket API never causes POST /api/orders to time out;
+  //    sync continues cleanly in the background and persists shipment info to MongoDB.
   let finalOrder = order;
   try {
-    const sr = await syncOrderToShiprocket(order.orderId);
-    if (sr.order) finalOrder = sr.order;
-    if (!sr.skipped && !sr.synced && sr.error) {
-      if (req) logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
-      sendAdminAlert({
-        type: 'shiprocketFailure',
-        title: 'Shiprocket Sync Failed',
-        body: `Order #${order.orderId} (₹${order.total}) paid, but Shiprocket sync failed: ${sr.error}`,
-        url: '/admin/#orders',
-        orderIdForDedupe: order.orderId,
-        dedupeKey: 'sr_fail',
-      }).catch(() => {});
+    const syncPromise = syncOrderToShiprocket(order.orderId)
+      .then((sr) => {
+        if (!sr.skipped && !sr.synced && sr.error) {
+          if (req) logSecurityEvent({ type: 'shiprocket_sync_failed', severity: 'warning', req, detail: `${order.orderId}: ${sr.error}` });
+          sendAdminAlert({
+            type: 'shiprocketFailure',
+            title: 'Shiprocket Sync Failed',
+            body: `Order #${order.orderId} (₹${order.total}) paid, but Shiprocket sync failed: ${sr.error}`,
+            url: '/admin/#orders',
+            orderIdForDedupe: order.orderId,
+            dedupeKey: 'sr_fail',
+          }).catch(() => {});
+        }
+        return sr;
+      })
+      .catch((srErr) => {
+        console.error('Shiprocket post-payment sync failed (paid order preserved):', srErr.message);
+        return null;
+      });
+
+    if (process.env.NODE_ENV === 'test') {
+      const sr = await syncPromise;
+      if (sr && sr.order) finalOrder = sr.order;
+    } else {
+      let softTimer;
+      const sr = await Promise.race([
+        syncPromise,
+        new Promise(resolve => {
+          softTimer = setTimeout(() => resolve(null), 6000);
+          if (softTimer.unref) softTimer.unref();
+        }),
+      ]).finally(() => clearTimeout(softTimer));
+      if (sr && sr.order) finalOrder = sr.order;
     }
   } catch (srErr) {
     console.error('Shiprocket post-payment sync failed (paid order preserved):', srErr.message);

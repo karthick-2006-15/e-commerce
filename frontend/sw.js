@@ -1,9 +1,9 @@
-const CACHE_NAME = 'swamy-bakery-v11';
+const CACHE_NAME = 'swamy-bakery-v12';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=8',
-  '/app.js?v=10',
+  '/styles.css?v=9',
+  '/app.js?v=11',
   '/logo.webp',
   '/assets/hero-kanyakumari.webp',
   '/assets/hero-kanyakumari-mobile.webp',

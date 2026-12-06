@@ -54,12 +54,41 @@ function getRazorpayConfig() {
   return { mode, keyId, keySecret, webhookSecret };
 }
 
+let _cachedClient = null;
+let _cachedClientKey = null;
+let _testClientOverride = null;
+
+function setRazorpayClientForTest(mockClient) {
+  _testClientOverride = mockClient || null;
+}
+
+function withRazorpayTimeout(promise, timeoutMs = 15000) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('Payment gateway request timed out. Please try again.');
+      err.statusCode = 504;
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
 function getRazorpayClient() {
+  if (_testClientOverride) return _testClientOverride;
   const { keyId, keySecret } = getRazorpayConfig();
   if (!keyId || !keySecret) {
     throw new Error('Razorpay API credentials are not configured');
   }
-  return new Razorpay({ key_id: keyId, key_secret: keySecret });
+  const cacheSig = `${keyId}:${keySecret.slice(0, 6)}`;
+  if (_cachedClient && _cachedClientKey === cacheSig) {
+    return _cachedClient;
+  }
+  _cachedClient = new Razorpay({ key_id: keyId, key_secret: keySecret });
+  _cachedClientKey = cacheSig;
+  return _cachedClient;
 }
 
 /**
@@ -107,6 +136,8 @@ module.exports = {
   cleanEnvValue,
   getRazorpayConfig,
   getRazorpayClient,
+  setRazorpayClientForTest,
+  withRazorpayTimeout,
   formatRazorpayError,
   verifyPaymentSignature,
   verifyWebhookSignature,

@@ -86,7 +86,8 @@ app.use(cors({
   origin: (origin, cb) => {
     if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
     return cb(new Error('Not allowed by CORS'));
-  }
+  },
+  exposedHeaders: ['X-Request-Id'],
 }));
 app.use(express.json({
   limit: '5mb',
@@ -177,8 +178,11 @@ async function connectDB() {
   try {
     await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 10000,
+      socketTimeoutMS: 20000,
       heartbeatFrequencyMS: 10000,
       maxPoolSize: 25,
+      minPoolSize: 2,
     });
     console.log('✅ MongoDB connected');
     return true;

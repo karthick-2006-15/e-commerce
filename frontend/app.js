@@ -69,28 +69,42 @@ function handleImgFallback(img, iconClass = 'ph-popcorn') {
 // ============================================================
 // API HELPER
 // ============================================================
+let _lastBackendWarmAt = 0;
+function warmBackendForCheckout() {
+  const now = Date.now();
+  if (now - _lastBackendWarmAt < 180000) return;
+  _lastBackendWarmAt = now;
+  fetch(API_BASE + '/health', { method: 'GET', cache: 'no-store' }).catch(() => {});
+}
+
 async function apiFetch(path, options = {}) {
-  const timeoutMs = options.timeoutMs || 12000;
+  const timeoutMs = options.timeoutMs || 15000;
+  const { timeoutMs: _omitTimeout, ...fetchOpts } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  const headers = { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) };
   if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
   try {
-    const res = await fetch(API_BASE + path, { ...options, headers, signal: controller.signal });
+    const res = await fetch(API_BASE + path, { ...fetchOpts, headers, signal: controller.signal });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       const e = new Error(err.message || `HTTP ${res.status}`);
       e.status = res.status;
       e.data = err;
+      e.requestId = res.headers.get('X-Request-Id') || err.requestId || null;
       throw e;
     }
     return res.json();
   } catch (err) {
     if (err.name === 'AbortError') {
-      throw new Error('Request timed out. Please check your connection and try again.');
+      const te = new Error('Server is taking longer than expected to respond. Your cart and details are safe — tap Retry to continue.');
+      te.isTimeout = true;
+      throw te;
     }
     if (err instanceof TypeError || /failed to fetch/i.test(String(err.message || ''))) {
-      throw new Error('Cannot connect to Swamy Bakery server right now. Please check your connection and try again.');
+      const ne = new Error('Unable to reach Swamy Bakery right now. Please check your internet connection and tap Retry.');
+      ne.isNetworkError = true;
+      throw ne;
     }
     throw err;
   } finally {
@@ -1674,6 +1688,8 @@ function applySavedAddress(idx) {
 
 function renderCheckout() {
   if (cart.length === 0) { navigate('shop'); return; }
+  // Wake Render backend & MongoDB pool while customer reviews address/summary
+  warmBackendForCheckout();
   const { subtotal, delivery, discount, total } = getCartTotals();
   const savedAddrs = getAllSavedAddresses();
   const sel = getSelectedDeliveryAddress();
@@ -1736,19 +1752,18 @@ function renderCheckout() {
             </div>
           </div>
         </div>
-        <div id="checkoutErrorBox" style="display:none;margin-top:1rem;padding:0.85rem 1rem;border-radius:var(--r);background:rgba(201,42,42,0.08);border:1px solid rgba(201,42,42,0.28);color:#C92A2A;font-size:0.85rem"></div>
       </div>
     </div>
-    <div class="cart-summary" style="position:sticky;top:80px">
+    <div class="cart-summary checkout-summary-card" style="position:sticky;top:80px">
       <h3 style="font-size:1rem;font-weight:700;color:var(--brown);margin-bottom:1.2rem;padding-bottom:0.8rem;border-bottom:1px solid var(--cream2)">Order Summary</h3>
       ${cart.map(c => {
         const p = findProduct(c.id);
         if (!p) return '';
         return `<div style="display:flex;gap:10px;align-items:center;margin-bottom:0.8rem">
           <div style="width:40px;height:40px;border-radius:8px;overflow:hidden;flex-shrink:0;background:var(--cream2)">
-            ${p.image ? `<img src="${p.image}" alt="${p.name}" loading="lazy" style="width:100%;height:100%;object-fit:cover"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.2rem"><i class="ph ph-popcorn"></i></div>'}
+            ${p.image ? `<img src="${p.image}" alt="${safeSanitize(p.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover"/>` : '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:1.2rem"><i class="ph ph-popcorn"></i></div>'}
           </div>
-          <div style="flex:1;min-width:0"><div style="font-size:0.88rem;font-weight:600;color:var(--brown);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.name}</div><div style="font-size:0.75rem;color:var(--text2)">${c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g'} × ${c.qty}</div></div>
+          <div style="flex:1;min-width:0"><div style="font-size:0.88rem;font-weight:600;color:var(--brown);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${safeSanitize(p.name)}</div><div style="font-size:0.75rem;color:var(--text2)">${c.weight >= 1000 ? (c.weight/1000)+'kg' : (c.weight||250)+'g'} × ${c.qty}</div></div>
           <div style="font-weight:600;color:var(--brown);font-size:0.9rem;flex-shrink:0">₹${(c.price||p.price)*c.qty}</div>
         </div>`;
       }).join('')}
@@ -1758,7 +1773,9 @@ function renderCheckout() {
         <div class="summary-row"><span>Delivery</span><span>${delivery===0?'<span style="color:green;font-weight:600">FREE</span>':'₹'+delivery}</span></div>
         <div class="summary-row total"><span>Total to Pay</span><span>₹${total}</span></div>
       </div>
-      <button class="btn-primary" id="placeOrderBtn" style="width:100%;justify-content:center;margin-top:1.2rem;height:50px" onclick="placeOrder()">Pay ₹${total}</button>
+      <div id="checkoutProgressBox" class="checkout-progress-box" role="status" aria-live="polite" style="display:none"></div>
+      <div id="checkoutErrorBox" class="checkout-error-box" role="alert" aria-live="assertive" style="display:none"></div>
+      <button type="button" class="btn-primary checkout-pay-btn" id="placeOrderBtn" onclick="placeOrder()">Pay ₹${total}</button>
       
       <div style="margin-top:1.5rem;display:flex;flex-direction:column;gap:12px">
         <div style="display:flex;align-items:center;gap:10px;font-size:0.85rem;color:var(--text2)">
@@ -1781,8 +1798,27 @@ function renderCheckout() {
 }
 
 let _checkoutInFlight = false;
+let _checkoutRetryCount = 0;
+let _checkoutProgressTimers = [];
+
+function clearCheckoutProgressTimers() {
+  while (_checkoutProgressTimers.length) clearTimeout(_checkoutProgressTimers.pop());
+}
+
+function setCheckoutProgress(msg) {
+  const box = document.getElementById('checkoutProgressBox');
+  if (!box) return;
+  if (!msg) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'flex';
+  box.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${safeSanitize(msg)}</span>`;
+}
 
 function showCheckoutError(msg, showReconcile = false) {
+  setCheckoutProgress('');
   const box = document.getElementById('checkoutErrorBox');
   if (!box) return;
   if (!msg) {
@@ -1791,10 +1827,20 @@ function showCheckoutError(msg, showReconcile = false) {
     return;
   }
   box.style.display = 'block';
-  box.innerHTML = `<div>${safeSanitize(msg)}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:0.6rem">${showReconcile ? `<button type="button" class="btn-outline btn-sm" onclick="reconcileAndCompleteCheckout()">Verify &amp; Check Payment Status</button>` : `<button type="button" class="btn-outline btn-sm" onclick="placeOrder()">Retry</button>`}</div>`;
+  box.innerHTML = `
+    <div class="checkout-error-msg"><i class="ph ph-warning-circle" aria-hidden="true"></i><span>${safeSanitize(msg)}</span></div>
+    <div class="checkout-error-actions">
+      ${showReconcile
+        ? `<button type="button" class="btn-outline checkout-retry-btn" onclick="reconcileAndCompleteCheckout(true)">Verify &amp; Check Payment Status</button>`
+        : `<button type="button" class="btn-outline checkout-retry-btn" onclick="placeOrder(true)">Retry Payment</button>`}
+    </div>`;
+  try { box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch {}
 }
 
 function finalizeConfirmedOrder(placedOrder) {
+  clearCheckoutProgressTimers();
+  setCheckoutProgress('');
+  showCheckoutError('');
   const savedId = placedOrder.id || placedOrder.orderId || '';
   if (savedId) {
     localStorage.setItem('swamy_last_order', String(savedId));
@@ -1802,6 +1848,7 @@ function finalizeConfirmedOrder(placedOrder) {
     addToLocalOrderHistory(placedOrder);
   }
   localStorage.removeItem('swamy_pending_checkout');
+  _checkoutRetryCount = 0;
   cart = [];
   appliedCoupon = null;
   saveCart();
@@ -1810,17 +1857,52 @@ function finalizeConfirmedOrder(placedOrder) {
   setTimeout(() => renderOrderSuccess(placedOrder), 100);
 }
 
-async function reconcileAndCompleteCheckout() {
+async function fetchExistingAttemptStatus(idempotencyKey, sessionId = null) {
+  const params = new URLSearchParams();
+  if (idempotencyKey) params.set('idempotencyKey', idempotencyKey);
+  else if (sessionId) params.set('sessionId', sessionId);
+  else return null;
+  try {
+    const res = await apiFetch('/payments/session-status?' + params.toString(), {
+      method: 'GET',
+      timeoutMs: 25000,
+    });
+    return res && res.success ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+async function reconcileAndCompleteCheckout(interactive = false) {
   let pending = null;
   try { pending = JSON.parse(localStorage.getItem('swamy_pending_checkout') || 'null'); } catch {}
   const idem = pending?.idempotencyKey || localStorage.getItem('swamy_checkout_idem');
   if (!pending?.sessionId && !pending?.razorpayOrderId && !idem) return false;
+
+  if (interactive) {
+    showCheckoutError('');
+    setCheckoutProgress('Checking your payment status with server...');
+  }
   try {
+    // 1. Fast DB-only check first (avoids unnecessary Razorpay API calls when already confirmed)
+    const fast = await fetchExistingAttemptStatus(idem, pending?.sessionId);
+    if (fast?.found && fast.alreadyConfirmed && fast.order) {
+      showToast('Payment verified! Completing your order...');
+      finalizeConfirmedOrder(fast.order);
+      return true;
+    }
+
+    // 2. Only call full Razorpay reconciliation when a payment modal was actually opened or interactive verify was requested
+    if (!interactive && !pending?.modalOpened) {
+      return false;
+    }
+
     const rec = await apiFetch('/payments/reconcile-session', {
       method: 'POST',
+      timeoutMs: 30000,
       body: JSON.stringify({
-        sessionId: pending?.sessionId,
-        razorpayOrderId: pending?.razorpayOrderId,
+        sessionId: pending?.sessionId || fast?.sessionId,
+        razorpayOrderId: pending?.razorpayOrderId || fast?.razorpayOrderId,
         idempotencyKey: idem
       })
     });
@@ -1829,11 +1911,18 @@ async function reconcileAndCompleteCheckout() {
       finalizeConfirmedOrder(rec.order);
       return true;
     }
-  } catch {}
+    if (interactive) {
+      showCheckoutError('No completed payment found yet for this attempt. Your cart is safe — you can retry payment below.', false);
+    }
+  } catch (err) {
+    if (interactive) {
+      showCheckoutError(err.message || 'Could not reach payment server to check status. Please try again.', true);
+    }
+  }
   return false;
 }
 
-async function placeOrder() {
+async function placeOrder(isRetry = false) {
   if (_checkoutInFlight) return;
   showCheckoutError('');
   const addr = {
@@ -1847,59 +1936,130 @@ async function placeOrder() {
     pincode:   document.getElementById('ch-pin')?.value.trim(),
     state:     document.getElementById('ch-state')?.value,
   };
-  if (!addr.firstName)                              { showToast('Please enter your first name'); return; }
-  if (!addr.phone || !/^\d{10}$/.test(addr.phone))  { showToast('Please enter a valid 10-digit phone'); return; }
-  if (!addr.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.email)) { showToast('Please enter a valid email'); return; }
-  if (!addr.line1)                                  { showToast('Please enter your delivery address'); return; }
-  if (!addr.city)                                   { showToast('Please enter your city'); return; }
-  if (!addr.pincode || !/^\d{6}$/.test(addr.pincode)) { showToast('Please enter a valid 6-digit pincode'); return; }
+  if (!addr.firstName)                              { showToast('Please enter your first name'); document.getElementById('ch-fname')?.focus(); return; }
+  if (!addr.phone || !/^\d{10}$/.test(addr.phone))  { showToast('Please enter a valid 10-digit phone'); document.getElementById('ch-phone')?.focus(); return; }
+  if (!addr.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.email)) { showToast('Please enter a valid email'); document.getElementById('ch-email')?.focus(); return; }
+  if (!addr.line1)                                  { showToast('Please enter your delivery address'); document.getElementById('ch-addr1')?.focus(); return; }
+  if (!addr.city)                                   { showToast('Please enter your city'); document.getElementById('ch-city')?.focus(); return; }
+  if (!addr.pincode || !/^\d{6}$/.test(addr.pincode)) { showToast('Please enter a valid 6-digit pincode'); document.getElementById('ch-pin')?.focus(); return; }
   if (document.getElementById('ch-save-addr')?.checked) saveAddressToLocal(addr);
   const { total } = getCartTotals();
-  await openRazorpay(total, addr);
+  await openRazorpay(total, addr, Boolean(isRetry));
 }
 
-async function openRazorpay(amount, addr) {
+async function openRazorpay(amount, addr, isRetry = false) {
   if (_checkoutInFlight) return;
   _checkoutInFlight = true;
+  if (isRetry) _checkoutRetryCount += 1;
+
   const btn = document.getElementById('placeOrderBtn');
+  const setBtnLoading = (label) => {
+    if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${safeSanitize(label)}`; }
+  };
   const resetBtn = (labelAmount) => {
+    clearCheckoutProgressTimers();
+    setCheckoutProgress('');
     _checkoutInFlight = false;
     if (btn) { btn.disabled = false; btn.textContent = 'Pay ₹' + labelAmount; }
   };
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Initializing Payment...'; }
+
+  setBtnLoading('Preparing Payment...');
+  setCheckoutProgress('Connecting securely to Swamy Bakery checkout...');
+
+  // Live staged progress messages during slow mobile networks or Render cold starts
+  clearCheckoutProgressTimers();
+  _checkoutProgressTimers.push(setTimeout(() => {
+    if (_checkoutInFlight) {
+      setBtnLoading('Waking Server...');
+      setCheckoutProgress('Server is waking up — please wait a few seconds. Your cart is safe.');
+    }
+  }, 4000));
+  _checkoutProgressTimers.push(setTimeout(() => {
+    if (_checkoutInFlight) {
+      setBtnLoading('Still Connecting...');
+      setCheckoutProgress('Preparing your Razorpay payment session on a slow connection — almost ready...');
+    }
+  }, 12000));
 
   try {
-    // Reconcile any interrupted previous Razorpay session first so customer is never charged twice
-    if (await reconcileAndCompleteCheckout()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('You appear to be offline. Please reconnect to the internet and tap Retry.');
+    }
 
     const { total } = getCartTotals();
     if (typeof Razorpay === 'undefined') {
-      throw new Error('Payment gateway failed to load. Please refresh and try again.');
+      throw new Error('Payment gateway script is still loading. Please wait a moment and tap Retry.');
+    }
+
+    // 1. Check any previously opened/interrupted payment session BEFORE creating a new order
+    let pending = null;
+    try { pending = JSON.parse(localStorage.getItem('swamy_pending_checkout') || 'null'); } catch {}
+    if (pending?.modalOpened) {
+      if (await reconcileAndCompleteCheckout(false)) return;
     }
 
     const idempotencyKey = getCheckoutIdempotencyKey();
-    const orderData = {
-      items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
-      address: addr,
-      deliverySlot: selectedSlot,
-      couponCode: appliedCoupon ? appliedCoupon.code : null,
-      idempotencyKey
-    };
+    let res = null;
 
-    const res = await apiFetch('/payments/create-order', {
-      method: 'POST',
-      body: JSON.stringify({ orderData })
-    });
-
-    if (!res.success) {
-      throw new Error(res.message || 'Failed to create payment order');
+    // 2. If this is a retry after a timeout/network error, inspect whether the backend ALREADY created the attempt
+    if (isRetry || pending?.timedOutBeforeOpen) {
+      const existing = await fetchExistingAttemptStatus(idempotencyKey, pending?.sessionId);
+      if (existing?.found) {
+        if (existing.alreadyConfirmed && existing.order) {
+          finalizeConfirmedOrder(existing.order);
+          return;
+        }
+        if (existing.status === 'processing') {
+          if (await reconcileAndCompleteCheckout(false)) return;
+          throw new Error('Your previous payment is still being verified. Please tap "Verify & Check Payment Status".');
+        }
+        if (existing.status === 'created' && Number(existing.amount) === Number(total) && existing.razorpayOrderId) {
+          res = {
+            success: true,
+            idempotentReplay: true,
+            sessionId: existing.sessionId,
+            razorpayOrderId: existing.razorpayOrderId,
+            amount: existing.amount,
+            razorpayKeyId: existing.razorpayKeyId,
+            razorpayMode: existing.razorpayMode,
+          };
+        }
+      }
     }
+
+    // 3. Create (or idempotently replay) the Razorpay PaymentSession on the backend (38s cold-start-safe timeout)
+    if (!res) {
+      const orderData = {
+        items: cart.map(c => ({ id: c.id, qty: c.qty, weight: c.weight })),
+        address: addr,
+        deliverySlot: selectedSlot,
+        couponCode: appliedCoupon ? appliedCoupon.code : null,
+        idempotencyKey
+      };
+
+      res = await apiFetch('/payments/create-order', {
+        method: 'POST',
+        timeoutMs: 38000,
+        headers: isRetry ? { 'X-Checkout-Retry': 'true' } : {},
+        body: JSON.stringify({ orderData })
+      });
+    }
+
+    if (!res || !res.success || !res.razorpayOrderId) {
+      throw new Error(res?.message || 'Failed to create payment order. Please tap Retry.');
+    }
+
+    clearCheckoutProgressTimers();
+    setCheckoutProgress('Opening Razorpay Checkout...');
+    setBtnLoading('Opening Razorpay...');
 
     localStorage.setItem('swamy_pending_checkout', JSON.stringify({
       sessionId: res.sessionId,
       razorpayOrderId: res.razorpayOrderId,
       idempotencyKey,
       total: res.amount || total,
+      modalOpened: true,
+      timedOutBeforeOpen: false,
     }));
 
     const options = {
@@ -1910,11 +2070,13 @@ async function openRazorpay(amount, addr) {
       description: 'Fresh Snacks Order',
       order_id: res.razorpayOrderId,
       handler: async (response) => {
-        if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Confirming Order...'; }
+        setBtnLoading('Confirming Order...');
+        setCheckoutProgress('Payment received! Verifying and confirming your order...');
         showToast('Payment received! Verifying order...');
         try {
           const verifyRes = await apiFetch('/orders', {
             method: 'POST',
+            timeoutMs: 38000,
             body: JSON.stringify({
               payment: {
                 method: 'online',
@@ -1930,10 +2092,11 @@ async function openRazorpay(amount, addr) {
           }
           finalizeConfirmedOrder(verifyRes.order);
         } catch (vErr) {
-          // If network dropped after payment succeeded, attempt server-side Razorpay reconciliation
-          if (await reconcileAndCompleteCheckout()) return;
-          showCheckoutError('Payment was received, but we could not confirm the connection. Click below to verify without paying again.', true);
-          showToast('Verification error: ' + vErr.message);
+          // If network dropped or timed out after payment succeeded, check DB + Razorpay reconciliation automatically
+          setCheckoutProgress('Connection interrupted — verifying your completed payment automatically...');
+          if (await reconcileAndCompleteCheckout(false)) return;
+          showCheckoutError('Payment was received, but we could not confirm the connection yet. Tap below to verify without paying again.', true);
+          showToast('Verification paused: ' + vErr.message);
           resetBtn(total);
         }
       },
@@ -1941,6 +2104,11 @@ async function openRazorpay(amount, addr) {
       theme: { color: '#D9480F' },
       modal: {
         ondismiss: () => {
+          // Keep session reference so a captured payment can still reconcile, but clear modalOpened if dismissed cleanly
+          try {
+            const p = JSON.parse(localStorage.getItem('swamy_pending_checkout') || 'null');
+            if (p) { p.modalOpened = false; localStorage.setItem('swamy_pending_checkout', JSON.stringify(p)); }
+          } catch {}
           showToast('Payment cancelled. Your cart is safe.');
           resetBtn(total);
         }
@@ -1949,15 +2117,27 @@ async function openRazorpay(amount, addr) {
     const rzp = new Razorpay(options);
     rzp.on('payment.failed', (resp) => {
       const reason = resp?.error?.description || resp?.error?.reason || 'Payment failed. Please try again.';
-      showCheckoutError('Payment failed: ' + reason);
+      showCheckoutError('Payment failed: ' + reason, false);
       showToast('Payment Failed: ' + reason);
       resetBtn(total);
     });
+    setCheckoutProgress('');
     rzp.open();
   } catch (err) {
-    if (err.status === 409 && await reconcileAndCompleteCheckout()) return;
-    showCheckoutError(err.message || 'Could not initialize payment. Please try again.');
-    showToast('Payment Error: ' + err.message);
+    if (err.isTimeout || err.isNetworkError) {
+      try {
+        const cur = JSON.parse(localStorage.getItem('swamy_pending_checkout') || '{}');
+        localStorage.setItem('swamy_pending_checkout', JSON.stringify({
+          ...cur,
+          idempotencyKey: getCheckoutIdempotencyKey(),
+          timedOutBeforeOpen: true,
+        }));
+      } catch {}
+    }
+    if (err.status === 409 && await reconcileAndCompleteCheckout(false)) return;
+    const needsVerifyBtn = Boolean(err.status === 409 || /still being verified/i.test(String(err.message || '')));
+    showCheckoutError(err.message || 'Could not initialize payment. Your cart is safe — tap Retry.', needsVerifyBtn);
+    showToast('Payment Notice: ' + (err.message || 'Please tap Retry'));
     resetBtn(amount);
   }
 }
@@ -3143,6 +3323,8 @@ const PATHNAME_TO_ROUTE = {
 };
 
 function applyHashRoute(hashStr, isBoot = false) {
+  const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
+
   // Check clean SEO product path (e.g. /product/banana-chips)
   const prodMatch = cleanPath.match(/^\/product\/([^/?#]+)$/i);
   if (prodMatch && prodMatch[1] && (!hashStr || isBoot)) {
@@ -3152,7 +3334,6 @@ function applyHashRoute(hashStr, isBoot = false) {
   }
 
   // Check clean SEO category path first (e.g. /category/kumari-special)
-  const cleanPath = String(window.location.pathname || '/').replace(/\/+$/, '') || '/';
   const catMatch = cleanPath.match(/^\/category\/([^/?#]+)$/i);
   if (catMatch && catMatch[1] && (!hashStr || isBoot)) {
     const slug = decodeURIComponent(catMatch[1]);
