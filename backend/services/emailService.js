@@ -86,10 +86,11 @@ function normalizeEmailFrom(rawFrom, fallbackUser) {
 function normalizeSmtpPassword(rawPass, host) {
   const cleaned = cleanEnv(rawPass);
   if (!cleaned) return '';
-  // Google displays 16-char App Passwords with 4-char spacing ("abcd efgh ijkl mnop")
+  // Google displays 16-char App Passwords with whitespace ("abcd efgh ijkl mnop")
   if (/^smtp\.gmail\.com$|^smtp\.googlemail\.com$/i.test(String(host || '').trim())) {
-    if (/^[a-z]{4}(\s+[a-z]{4}){3}$/i.test(cleaned)) {
-      return cleaned.replace(/\s+/g, '');
+    const compact = cleaned.replace(/[\s\u00A0]+/g, '');
+    if (/^[a-z]{16}$/i.test(compact)) {
+      return compact;
     }
   }
   return cleaned;
@@ -97,30 +98,55 @@ function normalizeSmtpPassword(rawPass, host) {
 
 function getSmtpConfig() {
   const host = cleanEnv(process.env.SMTP_HOST);
-  const rawPort = Number(cleanEnv(process.env.SMTP_PORT) || 587);
-  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 587;
+  const rawPortStr = cleanEnv(process.env.SMTP_PORT);
+  const rawPort = Number(rawPortStr || 587);
+  const port = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? Math.floor(rawPort) : 587;
   const secure = parseBoolEnv(process.env.SMTP_SECURE, port === 465);
   const user = cleanEnv(process.env.SMTP_USER);
   const pass = normalizeSmtpPassword(process.env.SMTP_PASSWORD, host);
+  const hasExplicitEmailFrom = Boolean(cleanEnv(process.env.EMAIL_FROM));
   const from = normalizeEmailFrom(process.env.EMAIL_FROM, user);
   const isLocalHost = ['127.0.0.1', 'localhost', '::1'].includes(host.toLowerCase());
   const requireTLS = !secure && port === 587 && !isLocalHost;
+  const rawFamily = Number(cleanEnv(process.env.SMTP_IP_FAMILY));
+  // Default to IPv4 (family: 4) on remote hosts to avoid Docker/PaaS IPv6 egress blackholes (ENETUNREACH/ETIMEDOUT)
+  const family = [4, 6].includes(rawFamily) ? rawFamily : (host === '::1' ? 6 : 4);
   const connectionTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_CONNECTION_TIMEOUT_MS)) || 10000);
   const greetingTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_GREETING_TIMEOUT_MS)) || 10000);
   const socketTimeout = Math.max(1000, Number(cleanEnv(process.env.SMTP_SOCKET_TIMEOUT_MS)) || 15000);
+
+  const missingVars = [];
+  if (!host) missingVars.push('SMTP_HOST');
+  if (!user) missingVars.push('SMTP_USER');
+  if (!pass) missingVars.push('SMTP_PASSWORD');
+
+  const configWarnings = [];
+  if (port === 587 && secure) {
+    configWarnings.push('SMTP_PORT=587 requires SMTP_SECURE=false (STARTTLS); SMTP_SECURE=true causes SSL handshake failure on port 587.');
+  }
+  if (port === 465 && !secure) {
+    configWarnings.push('SMTP_PORT=465 requires SMTP_SECURE=true (implicit TLS).');
+  }
+  if (user && !EMAIL_RE.test(user)) {
+    configWarnings.push('SMTP_USER does not look like a valid email address.');
+  }
 
   return {
     host,
     port,
     secure,
     requireTLS,
+    family,
     user,
     pass,
     from,
+    hasExplicitEmailFrom,
     connectionTimeout,
     greetingTimeout,
     socketTimeout,
-    configured: Boolean(host && user && pass),
+    missingVars,
+    configWarnings,
+    configured: missingVars.length === 0,
   };
 }
 
@@ -131,7 +157,14 @@ function getPublicSmtpSummary() {
     host: cfg.host || null,
     port: cfg.port,
     secure: cfg.secure,
-    from: cfg.from,
+    requireTLS: cfg.requireTLS,
+    ipFamily: cfg.family,
+    hasHost: Boolean(cfg.host),
+    hasUser: Boolean(cfg.user),
+    hasPassword: Boolean(cfg.pass),
+    hasEmailFrom: cfg.hasExplicitEmailFrom,
+    missingVars: cfg.missingVars,
+    warnings: cfg.configWarnings,
   };
 }
 
@@ -152,9 +185,22 @@ function sanitizeSmtpError(err, cfg = null) {
 
 function classifySmtpError(err, cfg = null) {
   const code = String(err?.code || '').toUpperCase();
-  const responseCode = Number(err?.responseCode || 0);
+  const responseCode = Number(err?.responseCode || 0) || null;
+  const command = err?.command ? String(err.command) : null;
   const safeMsg = sanitizeSmtpError(err, cfg);
 
+  if (
+    /wrong version number|ssl3_get_record|tls_validate_record_header|self-signed certificate|unable to verify the first certificate/i.test(safeMsg)
+  ) {
+    return {
+      errorCode: 'SMTP_TLS_MISMATCH',
+      rawCode: code || null,
+      responseCode,
+      command,
+      message: 'SMTP TLS handshake failed. Use SMTP_PORT=587 with SMTP_SECURE=false (STARTTLS) or SMTP_PORT=465 with SMTP_SECURE=true.',
+      detail: safeMsg,
+    };
+  }
   if (
     code === 'EAUTH' ||
     responseCode === 535 ||
@@ -164,26 +210,38 @@ function classifySmtpError(err, cfg = null) {
   ) {
     return {
       errorCode: 'SMTP_AUTH_FAILED',
-      message: 'SMTP authentication failed. Verify SMTP_USER and SMTP_PASSWORD (for Gmail, use a Google App Password).',
+      rawCode: code || null,
+      responseCode,
+      command,
+      message: 'SMTP authentication failed. Verify SMTP_USER and SMTP_PASSWORD (for Gmail, use a 16-character Google App Password).',
       detail: safeMsg,
     };
   }
-  if (code === 'ETIMEDOUT' || /timed?\s*out|timeout/i.test(safeMsg)) {
+  if (code === 'ETIMEDOUT' || /timed?\s*out|timeout|greeting never received/i.test(safeMsg)) {
     return {
       errorCode: 'SMTP_TIMEOUT',
-      message: 'SMTP server connection timed out.',
+      rawCode: code || null,
+      responseCode,
+      command,
+      message: `SMTP server connection timed out (${cfg?.host || 'unknown'}:${cfg?.port || 587}). If outbound port 587 is blocked by your host, try SMTP_PORT=465 with SMTP_SECURE=true.`,
       detail: safeMsg,
     };
   }
-  if (['ECONNECTION', 'ECONNREFUSED', 'ENOTFOUND', 'ESOCKET', 'EHOSTUNREACH', 'ECONNRESET'].includes(code)) {
+  if (['ECONNECTION', 'ECONNREFUSED', 'ENOTFOUND', 'ESOCKET', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET'].includes(code)) {
     return {
       errorCode: 'SMTP_CONNECTION_FAILED',
+      rawCode: code || null,
+      responseCode,
+      command,
       message: `Unable to reach SMTP host (${cfg?.host || 'unknown'}:${cfg?.port || 587}).`,
       detail: safeMsg,
     };
   }
   return {
     errorCode: 'SMTP_SEND_FAILED',
+    rawCode: code || null,
+    responseCode,
+    command,
     message: safeMsg || 'Email delivery failed',
     detail: safeMsg,
   };
@@ -192,7 +250,7 @@ function classifySmtpError(err, cfg = null) {
 function buildConfigSignature(cfg) {
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify([cfg.host, cfg.port, cfg.secure, cfg.user, cfg.pass, cfg.connectionTimeout, cfg.greetingTimeout, cfg.socketTimeout]))
+    .update(JSON.stringify([cfg.host, cfg.port, cfg.secure, cfg.requireTLS, cfg.family, cfg.user, cfg.pass, cfg.connectionTimeout, cfg.greetingTimeout, cfg.socketTimeout]))
     .digest('hex');
 }
 
@@ -206,11 +264,14 @@ function createTransporter(cfg = getSmtpConfig()) {
 
   resetEmailTransporter();
 
+  const isLocalHost = ['127.0.0.1', 'localhost', '::1'].includes(String(cfg.host || '').toLowerCase());
   const transportOptions = {
     host: cfg.host,
     port: cfg.port,
     secure: cfg.secure,
+    family: cfg.family,
     ...(cfg.requireTLS ? { requireTLS: true } : {}),
+    ...(!isLocalHost ? { tls: { minVersion: 'TLSv1.2', servername: cfg.host } } : {}),
     auth: {
       user: cfg.user,
       pass: cfg.pass,
@@ -234,7 +295,8 @@ async function verifySmtpConnection() {
       ok: false,
       configured: false,
       errorCode: 'SMTP_NOT_CONFIGURED',
-      error: 'SMTP email service is not configured (missing SMTP_HOST, SMTP_USER, or SMTP_PASSWORD).',
+      missingVars: cfg.missingVars,
+      error: `SMTP email service is not configured (missing: ${cfg.missingVars.join(', ')}).`,
     };
   }
 
@@ -248,6 +310,7 @@ async function verifySmtpConnection() {
     };
   }
 
+  const startedAt = Date.now();
   try {
     const transporter = createTransporter(cfg);
     if (!transporter || typeof transporter.verify !== 'function') {
@@ -265,15 +328,37 @@ async function verifySmtpConnection() {
       host: cfg.host,
       port: cfg.port,
       secure: cfg.secure,
+      requireTLS: cfg.requireTLS,
+      ipFamily: cfg.family,
+      durationMs: Date.now() - startedAt,
     };
   } catch (err) {
     const classified = classifySmtpError(err, cfg);
+    const durationMs = Date.now() - startedAt;
     resetEmailTransporter();
-    console.warn(`[emailService] SMTP verification failed (${classified.errorCode}): ${classified.message}`);
+    console.warn('[emailService:verify]', JSON.stringify({
+      errorCode: classified.errorCode,
+      rawCode: classified.rawCode,
+      responseCode: classified.responseCode,
+      command: classified.command,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      requireTLS: cfg.requireTLS,
+      durationMs,
+      message: classified.message,
+    }));
     return {
       ok: false,
       configured: true,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
       errorCode: classified.errorCode,
+      rawCode: classified.rawCode,
+      responseCode: classified.responseCode,
+      command: classified.command,
+      durationMs,
       error: classified.message,
     };
   }
@@ -337,9 +422,19 @@ async function sendMail({ to, subject, html, text, replyTo } = {}) {
   }
 
   if (!cfg.configured) {
-    return { sent: false, errorCode: 'SMTP_NOT_CONFIGURED', error: 'SMTP email service is not configured' };
+    console.warn('[emailService:send]', JSON.stringify({
+      errorCode: 'SMTP_NOT_CONFIGURED',
+      missingVars: cfg.missingVars,
+    }));
+    return {
+      sent: false,
+      errorCode: 'SMTP_NOT_CONFIGURED',
+      missingVars: cfg.missingVars,
+      error: `SMTP email service is not configured (missing: ${cfg.missingVars.join(', ')})`,
+    };
   }
 
+  const startedAt = Date.now();
   try {
     const transporter = createTransporter(cfg);
     const info = await transporter.sendMail({
@@ -350,14 +445,34 @@ async function sendMail({ to, subject, html, text, replyTo } = {}) {
       text: plainText,
       html,
     });
-    return { sent: true, messageId: info?.messageId || null };
+    return { sent: true, messageId: info?.messageId || null, durationMs: Date.now() - startedAt };
   } catch (err) {
     const classified = classifySmtpError(err, cfg);
-    if (classified.errorCode === 'SMTP_AUTH_FAILED' || classified.errorCode === 'SMTP_CONNECTION_FAILED') {
+    const durationMs = Date.now() - startedAt;
+    if (['SMTP_AUTH_FAILED', 'SMTP_CONNECTION_FAILED', 'SMTP_TLS_MISMATCH'].includes(classified.errorCode)) {
       resetEmailTransporter();
     }
-    console.error(`[emailService] Delivery failed (${classified.errorCode}): ${classified.message}`);
-    return { sent: false, errorCode: classified.errorCode, error: classified.message };
+    console.error('[emailService:send]', JSON.stringify({
+      errorCode: classified.errorCode,
+      rawCode: classified.rawCode,
+      responseCode: classified.responseCode,
+      command: classified.command,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      requireTLS: cfg.requireTLS,
+      durationMs,
+      message: classified.message,
+    }));
+    return {
+      sent: false,
+      errorCode: classified.errorCode,
+      rawCode: classified.rawCode,
+      responseCode: classified.responseCode,
+      command: classified.command,
+      durationMs,
+      error: classified.message,
+    };
   }
 }
 

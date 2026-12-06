@@ -214,6 +214,7 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
     }
 
     const now = Date.now();
+    const cooldownCutoff = new Date(now - OTP_RESEND_COOLDOWN_MS);
     const lastSent = user.passwordReset?.otpSentAt ? new Date(user.passwordReset.otpSentAt).getTime() : 0;
     if (lastSent && now - lastSent < OTP_RESEND_COOLDOWN_MS) {
       const retryAfterSeconds = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - lastSent)) / 1000);
@@ -234,7 +235,27 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
       resetTokenHash:      null,
       resetTokenExpiresAt: null,
     };
-    await User.updateOne({ _id: user._id }, { $set: { passwordReset: nextResetState } });
+
+    // Atomic conditional OTP claim prevents duplicate OTP emails from rapid double-clicks
+    const claimResult = await User.updateOne(
+      {
+        _id: user._id,
+        $or: [
+          { 'passwordReset.otpSentAt': null },
+          { 'passwordReset.otpSentAt': { $exists: false } },
+          { 'passwordReset.otpSentAt': { $lte: cooldownCutoff } },
+        ],
+      },
+      { $set: { passwordReset: nextResetState } }
+    );
+    if (!claimResult || claimResult.modifiedCount === 0) {
+      return res.status(429).json({
+        success: false,
+        requestId,
+        retryAfterSeconds: Math.ceil(OTP_RESEND_COOLDOWN_MS / 1000),
+        message: 'A verification code was just requested. Please wait a moment before requesting another.',
+      });
+    }
 
     const mailRes = await sendPasswordResetOtpEmail({
       to: user.email,
@@ -248,8 +269,16 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
         requestId,
         event: 'otp_email_failed',
         errorCode: mailRes.errorCode || 'SMTP_ERROR',
+        rawCode: mailRes.rawCode || null,
+        responseCode: mailRes.responseCode || null,
+        command: mailRes.command || null,
+        missingVars: mailRes.missingVars || null,
+        durationMs: mailRes.durationMs ?? null,
       }));
-      await User.updateOne({ _id: user._id }, { $set: { passwordReset: { ...EMPTY_PASSWORD_RESET } } });
+      await User.updateOne(
+        { _id: user._id, 'passwordReset.otpHash': nextResetState.otpHash },
+        { $set: { passwordReset: { ...EMPTY_PASSWORD_RESET } } }
+      );
       return res.status(503).json({
         success: false,
         requestId,

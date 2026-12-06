@@ -280,6 +280,20 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
         (filter.email && u.email === String(filter.email).toLowerCase())
       );
       if (!target) return { matchedCount: 0, modifiedCount: 0 };
+      if (filter['passwordReset.otpHash'] !== undefined && target.passwordReset?.otpHash !== filter['passwordReset.otpHash']) {
+        return { matchedCount: 0, modifiedCount: 0 };
+      }
+      if (Array.isArray(filter.$or)) {
+        const sentAt = target.passwordReset?.otpSentAt;
+        const ok = filter.$or.some((cond) => {
+          const rule = cond['passwordReset.otpSentAt'];
+          if (rule === null) return sentAt === null || sentAt === undefined;
+          if (rule && rule.$exists === false) return sentAt === undefined;
+          if (rule && rule.$lte instanceof Date) return sentAt instanceof Date && sentAt.getTime() <= rule.$lte.getTime();
+          return false;
+        });
+        if (!ok) return { matchedCount: 0, modifiedCount: 0 };
+      }
       if (update.$set) {
         for (const [key, val] of Object.entries(update.$set)) {
           if (key.includes('.')) {
@@ -454,7 +468,7 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     process.env.SMTP_PORT = '587';
     process.env.SMTP_SECURE = 'false';
     process.env.SMTP_USER = 'bakery@gmail.com';
-    process.env.SMTP_PASSWORD = 'abcd efgh ijkl mnop';
+    process.env.SMTP_PASSWORD = 'abcd\u00A0efgh  ijkl mnop';
     process.env.EMAIL_FROM = 'Swamy Bakery bakery@gmail.com';
 
     const cfg = emailService.getSmtpConfig();
@@ -463,15 +477,27 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.equal(cfg.port, 587);
     assert.equal(cfg.secure, false);
     assert.equal(cfg.requireTLS, true);
+    assert.equal(cfg.family, 4);
     assert.equal(cfg.pass, 'abcdefghijklmnop');
     assert.equal(cfg.from, 'Swamy Bakery <bakery@gmail.com>');
+    assert.equal(cfg.configWarnings.length, 0);
 
     process.env.SMTP_SECURE = 'true';
-    assert.equal(emailService.getSmtpConfig().secure, true);
+    const mismatchCfg = emailService.getSmtpConfig();
+    assert.equal(mismatchCfg.secure, true);
+    assert.ok(mismatchCfg.configWarnings.some((w) => /587.*SMTP_SECURE=false/i.test(w)));
+
+    const tlsClassified = emailService.classifySmtpError(
+      Object.assign(new Error('wrong version number'), { code: 'ESOCKET', command: 'CONN' }),
+      mismatchCfg
+    );
+    assert.equal(tlsClassified.errorCode, 'SMTP_TLS_MISMATCH');
 
     const summary = emailService.getPublicSmtpSummary();
     assert.equal('pass' in summary, false);
     assert.equal('user' in summary, false);
+    assert.equal(summary.hasPassword, true);
+    assert.equal(summary.hasUser, true);
   });
 
   it('verifies real Nodemailer SMTP connection and delivers HTML + text email over loopback mock SMTP', async () => {
@@ -1041,5 +1067,25 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
       if (savedSecret === undefined) delete process.env.SMTP_PASSWORD;
       else process.env.SMTP_PASSWORD = savedSecret;
     }
+  });
+
+  it('prevents duplicate OTP emails when Send Verification Code is double-clicked concurrently', async () => {
+    const email = 'doubleclick@example.com';
+    makeUserInstance({ name: 'DoubleClick', email, password: 'x' });
+    const sent = [];
+    emailService.setEmailTransportForTest(async (msg) => {
+      await flushAsync(20);
+      sent.push(msg);
+      return { sent: true, messageId: `dc-${sent.length}` };
+    });
+
+    const [r1, r2] = await Promise.all([
+      httpReq(testServer, 'POST', '/api/users/forgot-password', { email }),
+      httpReq(testServer, 'POST', '/api/users/forgot-password', { email }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 429]);
+    assert.equal(sent.length, 1, 'Exactly one OTP email must be sent on concurrent double-clicks');
   });
 });

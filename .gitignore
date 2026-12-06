@@ -1,5 +1,7 @@
 .env
 .env.*
+!.env.example
+!backend/.env.example
 node_modules/
 .DS_Store
 *.log
