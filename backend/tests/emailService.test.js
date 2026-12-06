@@ -168,6 +168,7 @@ function flushAsync(ms = 40) {
 describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notifications & Resilience)', () => {
   const savedEnv = {};
   const SMTP_ENV_KEYS = [
+    'BREVO_API_KEY', 'BREVO_TIMEOUT_MS', 'ALLOW_LIVE_EMAIL_IN_TEST',
     'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD',
     'EMAIL_FROM', 'SMTP_CONNECTION_TIMEOUT_MS', 'SMTP_GREETING_TIMEOUT_MS',
     'SMTP_SOCKET_TIMEOUT_MS', 'ALLOW_LIVE_SMTP_IN_TEST',
@@ -424,6 +425,7 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
   after(async () => {
     emailService.setEmailTransportForTest(null);
     emailService.setTransporterFactoryForTest(null);
+    emailService.setBrevoClientForTest(null);
     emailService.resetEmailTransporter();
     setRazorpayClientForTest(null);
 
@@ -451,7 +453,10 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
   beforeEach(() => {
     emailService.setEmailTransportForTest(null);
     emailService.setTransporterFactoryForTest(null);
+    emailService.setBrevoClientForTest(null);
     emailService.resetEmailTransporter();
+    delete process.env.BREVO_API_KEY;
+    delete process.env.BREVO_TIMEOUT_MS;
     memUsers.clear();
     memOrders.clear();
     memSessions.clear();
@@ -1188,5 +1193,208 @@ describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notificati
     assert.ok(adminRes.body.diagnosis.code);
     assert.equal(adminRes.text.includes('ULTRA_SECRET_APP_PASS'), false);
     assert.equal(adminRes.text.includes('secret-admin-sender@gmail.com'), false);
+  });
+
+  it('delivers OTP and order emails via Brevo HTTPS API (POST /v3/smtp/email) when BREVO_API_KEY is configured', async () => {
+    const brevoCalls = [];
+    process.env.BREVO_API_KEY = 'xkeysib-test-live-key-999999';
+    process.env.EMAIL_FROM = 'Swamy Bakery verified-sender@gmail.com';
+    // Even if SMTP vars exist, Brevo MUST take priority when BREVO_API_KEY is set
+    process.env.SMTP_HOST = 'smtp.gmail.com';
+    process.env.SMTP_USER = 'fallback@gmail.com';
+    process.env.SMTP_PASSWORD = 'abcd efgh ijkl mnop';
+
+    assert.equal(emailService.getActiveEmailProvider(), 'brevo');
+
+    emailService.setBrevoClientForTest({
+      post: async (url, payload, config) => {
+        brevoCalls.push({ url, payload, config });
+        return { status: 201, data: { messageId: `<brevo-msg-${brevoCalls.length}@smtp-relay.mailin.fr>` } };
+      },
+      get: async (url, config) => {
+        brevoCalls.push({ method: 'GET', url, config });
+        return { status: 200, data: { email: 'verified-sender@gmail.com' } };
+      },
+    });
+
+    // 1. Direct OTP email via Brevo HTTPS API
+    const otpRes = await emailService.sendPasswordResetOtpEmail({
+      to: 'customer@example.com',
+      name: 'Priya',
+      otp: '739104',
+      expiresMinutes: 5,
+    });
+    assert.equal(otpRes.sent, true);
+    assert.equal(otpRes.provider, 'brevo');
+    assert.equal(otpRes.messageId, '<brevo-msg-1@smtp-relay.mailin.fr>');
+    assert.equal(brevoCalls.length, 1);
+    assert.equal(brevoCalls[0].url, 'https://api.brevo.com/v3/smtp/email');
+    assert.equal(brevoCalls[0].config.headers['api-key'], 'xkeysib-test-live-key-999999');
+    assert.deepEqual(brevoCalls[0].payload.sender, { name: 'Swamy Bakery', email: 'verified-sender@gmail.com' });
+    assert.deepEqual(brevoCalls[0].payload.to, [{ email: 'customer@example.com' }]);
+    assert.match(brevoCalls[0].payload.htmlContent, /739104/);
+    assert.match(brevoCalls[0].payload.textContent, /739104/);
+
+    // 2. End-to-end POST /api/users/forgot-password using Brevo HTTPS API
+    const userEmail = 'brevo.e2e@example.com';
+    makeUserInstance({ name: 'Brevo User', email: userEmail, password: 'x' });
+    const fpRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email: userEmail });
+    assert.equal(fpRes.status, 200);
+    assert.equal(brevoCalls.length, 2);
+    assert.equal(brevoCalls[1].payload.to[0].email, userEmail);
+
+    // 3. Unconfirmed 200/201 response without messageId MUST NOT report sent: true
+    emailService.setBrevoClientForTest({
+      post: async () => ({ status: 201, data: {} }),
+    });
+    const unconfirmed = await emailService.sendMail({
+      to: 'customer@example.com',
+      subject: 'Unconfirmed test',
+      text: 'Test',
+      html: '<p>Test</p>',
+    });
+    assert.equal(unconfirmed.sent, false);
+    assert.equal(unconfirmed.provider, 'brevo');
+    assert.equal(unconfirmed.errorCode, 'BREVO_UNCONFIRMED_RESPONSE');
+  });
+
+  it('handles Brevo authentication failure (401), API timeout, rate limiting (429), and missing sender without leaking secrets', async () => {
+    const secretKey = 'xkeysib-SUPER_SECRET_BREVO_API_KEY_12345';
+    process.env.BREVO_API_KEY = secretKey;
+    process.env.EMAIL_FROM = 'Swamy Bakery <verified-sender@gmail.com>';
+
+    const capturedLogs = [];
+    const origErr = console.error;
+    const origWarn = console.warn;
+    console.error = (...args) => capturedLogs.push(args.join(' '));
+    console.warn = (...args) => capturedLogs.push(args.join(' '));
+
+    try {
+      // 1. Auth failure (401)
+      emailService.setBrevoClientForTest({
+        post: async () => {
+          const e = new Error(`Request failed with status code 401 (${secretKey})`);
+          e.response = { status: 401, data: { code: 'unauthorized', message: `Key not found: ${secretKey}` } };
+          throw e;
+        },
+      });
+      const userEmail = 'brevo.fail@example.com';
+      makeUserInstance({ name: 'Fail User', email: userEmail, password: 'x' });
+      const fpAuthFail = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email: userEmail });
+      assert.equal(fpAuthFail.status, 503);
+      assert.ok(fpAuthFail.body.requestId);
+      // OTP must be rolled back on Brevo failure
+      assert.equal(memUsers.get(userEmail).passwordReset.otpHash, null);
+      assert.equal(memUsers.get(userEmail).passwordReset.otpSentAt, null);
+
+      const authRes = await emailService.sendMail({ to: 'a@example.com', subject: 'Test', text: 'Hi', html: '<p>Hi</p>' });
+      assert.equal(authRes.sent, false);
+      assert.equal(authRes.provider, 'brevo');
+      assert.equal(authRes.errorCode, 'BREVO_AUTH_FAILED');
+      assert.equal(authRes.httpStatus, 401);
+
+      // 2. API timeout (ECONNABORTED)
+      emailService.setBrevoClientForTest({
+        post: async () => {
+          const e = new Error('timeout of 10000ms exceeded');
+          e.code = 'ECONNABORTED';
+          throw e;
+        },
+      });
+      const timeoutRes = await emailService.sendMail({ to: 'a@example.com', subject: 'Test', text: 'Hi', html: '<p>Hi</p>' });
+      assert.equal(timeoutRes.sent, false);
+      assert.equal(timeoutRes.provider, 'brevo');
+      assert.equal(timeoutRes.errorCode, 'BREVO_TIMEOUT');
+
+      // 3. Rate limit (429)
+      emailService.setBrevoClientForTest({
+        post: async () => {
+          const e = new Error('Too Many Requests');
+          e.response = {
+            status: 429,
+            headers: { 'retry-after': '60' },
+            data: { code: 'too_many_requests', message: 'Rate limit exceeded' },
+          };
+          throw e;
+        },
+      });
+      const rateRes = await emailService.sendMail({ to: 'a@example.com', subject: 'Test', text: 'Hi', html: '<p>Hi</p>' });
+      assert.equal(rateRes.sent, false);
+      assert.equal(rateRes.provider, 'brevo');
+      assert.equal(rateRes.errorCode, 'BREVO_RATE_LIMITED');
+      assert.equal(rateRes.httpStatus, 429);
+      assert.equal(rateRes.retryAfter, 60);
+
+      // 4. Missing sender email (both EMAIL_FROM and SMTP_USER unset)
+      delete process.env.EMAIL_FROM;
+      delete process.env.SMTP_USER;
+      const noSenderRes = await emailService.sendMail({ to: 'a@example.com', subject: 'Test', text: 'Hi', html: '<p>Hi</p>' });
+      assert.equal(noSenderRes.sent, false);
+      assert.equal(noSenderRes.errorCode, 'BREVO_SENDER_MISSING');
+
+      // Verify zero credential leakage across all errors & logs
+      const allOutput = `${authRes.error} ${timeoutRes.error} ${rateRes.error} ${capturedLogs.join('\n')}`;
+      assert.equal(allOutput.includes(secretKey), false, 'BREVO_API_KEY must never appear in errors or logs');
+    } finally {
+      console.error = origErr;
+      console.warn = origWarn;
+    }
+  });
+
+  it('falls back to Nodemailer SMTP when BREVO_API_KEY is unset and reports OK in diagnostics when Brevo HTTPS API verifies even if SMTP ports are blocked', async () => {
+    // 1. Fallback to SMTP when BREVO_API_KEY is not configured
+    delete process.env.BREVO_API_KEY;
+    const mockSmtp = createMockSmtpServer();
+    const port = await mockSmtp.start();
+    try {
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = String(port);
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'local-dev@example.com';
+      process.env.SMTP_PASSWORD = 'local-dev-password';
+      process.env.EMAIL_FROM = 'Swamy Bakery <local-dev@example.com>';
+      process.env.ALLOW_LIVE_SMTP_IN_TEST = 'true';
+
+      assert.equal(emailService.getActiveEmailProvider(), 'smtp');
+      const smtpRes = await emailService.sendMail({
+        to: 'dev@example.com',
+        subject: 'SMTP Fallback Verification',
+        text: 'Hello via SMTP fallback',
+        html: '<p>Hello via SMTP fallback</p>',
+      });
+      assert.equal(smtpRes.sent, true);
+      assert.equal(smtpRes.provider, 'smtp');
+      assert.equal(mockSmtp.received.length, 1);
+    } finally {
+      delete process.env.ALLOW_LIVE_SMTP_IN_TEST;
+      await mockSmtp.stop();
+    }
+
+    // 2. Brevo active on Flarelax where SMTP ports 587 & 465 return ECONNREFUSED -> diagnostics report OK (no email sent)
+    process.env.BREVO_API_KEY = 'xkeysib-flarelax-prod-key';
+    process.env.EMAIL_FROM = 'Swamy Bakery <swamybakery3@gmail.com>';
+    emailService.setBrevoClientForTest({
+      get: async (url) => {
+        assert.equal(url, 'https://api.brevo.com/v3/account');
+        return { status: 200, data: { email: 'swamybakery3@gmail.com' } };
+      },
+      post: async () => {
+        throw new Error('Diagnostic verify must NEVER call POST /v3/smtp/email');
+      },
+    });
+
+    const diag = await emailService.runSmtpDiagnostics({
+      probes: {
+        dns: async () => ({ ok: true, ipv4Count: 1, ipv6Count: 1, ipv4Sample: '192.178.158.109', durationMs: 1 }),
+        tcp: async (h, p) => ({ port: p, reachable: false, code: 'ECONNREFUSED', durationMs: 2 }),
+        tls: async (h, p) => ({ port: p, ok: false, skipped: true, durationMs: 0 }),
+      },
+    });
+    assert.equal(diag.activeProvider, 'brevo');
+    assert.equal(diag.ok, true);
+    assert.equal(diag.diagnosis.code, 'OK');
+    assert.equal(diag.envPresence.BREVO_API_KEY, true);
+    assert.equal(diag.checks.brevoVerify.ok, true);
+    assert.equal(JSON.stringify(diag).includes('xkeysib-flarelax-prod-key'), false);
   });
 });

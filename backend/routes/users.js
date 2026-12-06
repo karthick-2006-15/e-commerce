@@ -173,13 +173,14 @@ function getOrCreateRequestId(req, res) {
 
 function redactRecoveryLogText(text) {
   let out = String(text || '');
-  for (const envKey of ['SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI']) {
+  for (const envKey of ['BREVO_API_KEY', 'SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI']) {
     const val = process.env[envKey];
     if (val && val.length >= 4) {
       out = out.split(val).join('[REDACTED]');
     }
   }
   return out
+    .replace(/xkeysib-[A-Za-z0-9_-]+/gi, '[REDACTED_KEY]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
     .replace(/\b\d{6}\b/g, '[REDACTED_OTP]')
     .replace(/(AUTH\s+(?:PLAIN|LOGIN)\s+)[^\s\r\n]+/gi, '$1[REDACTED]');
@@ -268,7 +269,10 @@ userRouter.post('/forgot-password', requireDb, async (req, res) => {
       console.warn('[auth:forgot-password]', JSON.stringify({
         requestId,
         event: 'otp_email_failed',
-        errorCode: mailRes.errorCode || 'SMTP_ERROR',
+        provider: mailRes.provider || null,
+        errorCode: mailRes.errorCode || 'EMAIL_ERROR',
+        httpStatus: mailRes.httpStatus || null,
+        brevoCode: mailRes.brevoCode || null,
         rawCode: mailRes.rawCode || null,
         responseCode: mailRes.responseCode || null,
         command: mailRes.command || null,

@@ -313,13 +313,14 @@ app.use((req, res) => {
 // ─── Global Error Handler ─────────────────────────────────────
 function redactSensitiveLogText(text) {
   let out = String(text || '');
-  for (const envKey of ['SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI', 'RAZORPAY_KEY_SECRET', 'SHIPROCKET_PASSWORD']) {
+  for (const envKey of ['BREVO_API_KEY', 'SMTP_PASSWORD', 'JWT_SECRET', 'MONGO_URI', 'MONGODB_URI', 'RAZORPAY_KEY_SECRET', 'SHIPROCKET_PASSWORD']) {
     const val = process.env[envKey];
     if (val && val.length >= 4) {
       out = out.split(val).join('[REDACTED]');
     }
   }
   return out
+    .replace(/xkeysib-[A-Za-z0-9_-]+/gi, '[REDACTED_KEY]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
     .replace(/\b\d{6}\b/g, '[REDACTED_OTP]')
     .replace(/(AUTH\s+(?:PLAIN|LOGIN)\s+)[^\s\r\n]+/gi, '$1[REDACTED]');
@@ -376,14 +377,18 @@ if (require.main === module) {
       }
       const { startReconciliationWorker } = require('./services/reconciliation');
       startReconciliationWorker();
-      const { verifySmtpConnection } = require('./services/emailService');
-      verifySmtpConnection().then((smtpStatus) => {
-        if (smtpStatus.ok) {
-          console.log(`📧 SMTP email service verified (${smtpStatus.host}:${smtpStatus.port}, secure=${smtpStatus.secure})`);
-        } else if (!smtpStatus.configured) {
-          console.warn('⚠️ SMTP email service is not configured (set SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASSWORD, EMAIL_FROM)');
+      const { verifyEmailConnection } = require('./services/emailService');
+      verifyEmailConnection().then((emailStatus) => {
+        if (emailStatus.ok) {
+          if (emailStatus.provider === 'brevo') {
+            console.log(`📧 Email service verified (provider=brevo, HTTPS API, ${emailStatus.durationMs}ms)`);
+          } else {
+            console.log(`📧 Email service verified (provider=smtp, ${emailStatus.host}:${emailStatus.port}, secure=${emailStatus.secure})`);
+          }
+        } else if (!emailStatus.configured) {
+          console.warn('⚠️ Email service is not configured (set BREVO_API_KEY + EMAIL_FROM, or SMTP_* env vars)');
         } else {
-          console.warn(`⚠️ SMTP email service temporarily unavailable (${smtpStatus.errorCode}): ${smtpStatus.error}`);
+          console.warn(`⚠️ Email service temporarily unavailable (provider=${emailStatus.provider || 'unknown'}, ${emailStatus.errorCode}): ${emailStatus.error}`);
         }
       }).catch(() => {});
     });

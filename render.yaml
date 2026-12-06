@@ -37,6 +37,8 @@ services:
         sync: false
       - key: BAKERY_PINCODE
         value: "629802"
+      - key: BREVO_API_KEY
+        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

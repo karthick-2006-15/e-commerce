@@ -28,10 +28,13 @@ const { runSmtpDiagnostics } = require('../services/emailService');
   console.log(JSON.stringify(report, null, 2));
 
   if (report.ok) {
-    console.log(`✅ SMTP diagnostic PASSED (${report.config.host}:${report.config.port}, secure=${report.config.secure}) in ${report.durationMs}ms.`);
+    const detail = report.activeProvider === 'brevo'
+      ? 'provider=brevo, HTTPS API'
+      : `provider=smtp, ${report.config.host}:${report.config.port}, secure=${report.config.secure}`;
+    console.log(`✅ Email diagnostic PASSED (${detail}) in ${report.durationMs}ms.`);
     process.exit(0);
   } else {
-    console.error(`❌ SMTP diagnostic FAILED [${report.diagnosis.code}]: ${report.diagnosis.recommendation}`);
+    console.error(`❌ Email diagnostic FAILED [${report.diagnosis.code}]: ${report.diagnosis.recommendation}`);
     process.exit(1);
   }
 })().catch((err) => {
