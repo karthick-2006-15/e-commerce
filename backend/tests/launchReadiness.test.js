@@ -225,7 +225,10 @@ describe('Launch Readiness Fixes (SEO, GMC, FSSAI Legal, Brand, Security & Atomi
     assert.ok(appJs.includes('exact date of manufacture and batch number are printed on the package'), 'PDP must state manufacturing date practice without inventing dates');
 
     assert.ok(adminHtml.includes('class="admin-logged-out"'), 'Admin HTML must start logged-out hiding topbar/sidebar');
-    assert.ok(adminHtml.includes('/admin.css?v=2') && adminHtml.includes('/admin.js?v=2'), 'Admin assets must be versioned');
-    assert.ok(adminSw.includes("const ADMIN_CACHE = 'swamy-admin-shell-v2'"), 'Admin SW cache version must be bumped to v2');
+    const cssVer = adminHtml.match(/\/admin\.css\?v=(\d+)/);
+    const jsVer = adminHtml.match(/\/admin\.js\?v=(\d+)/);
+    const swVer = adminSw.match(/const ADMIN_CACHE = 'swamy-admin-shell-v(\d+)'/);
+    assert.ok(cssVer && Number(cssVer[1]) >= 2 && jsVer && Number(jsVer[1]) >= 2, 'Admin assets must be versioned (>= v2)');
+    assert.ok(swVer && Number(swVer[1]) >= 2, 'Admin SW cache version must be bumped (>= v2)');
   });
 });

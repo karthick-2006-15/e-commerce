@@ -132,6 +132,12 @@ function buildShiprocketPayload(order, pickupLocation = 'work') {
     Number(order.items.reduce((sum, i) => sum + parseItemWeightKg(i.weight) * (i.qty || 1), 0).toFixed(2))
   );
 
+  const rawCustomerEmail = String(addr.email || order.guestInfo?.email || '').trim();
+  const fallbackBillingEmail = String(process.env.SHIPROCKET_EMAIL || 'swamybakery3@gmail.com').trim();
+  const billingEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawCustomerEmail)
+    ? rawCustomerEmail
+    : fallbackBillingEmail;
+
   return {
     order_id:              order.orderId,
     order_date:            orderDate,
@@ -144,7 +150,7 @@ function buildShiprocketPayload(order, pickupLocation = 'work') {
     billing_pincode:       pincode,
     billing_state:         addr.state,
     billing_country:       'India',
-    billing_email:         addr.email || process.env.SHIPROCKET_EMAIL,
+    billing_email:         billingEmail,
     billing_phone:         phone,
     shipping_is_billing:   true,
     payment_method:        order.payment?.method === 'cod' ? 'COD' : 'Prepaid',

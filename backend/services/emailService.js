@@ -1071,6 +1071,12 @@ async function resolveOrderRecipient(order) {
   if (directEmail && EMAIL_RE.test(directEmail)) {
     return { email: directEmail, name: getCustomerDisplayName(order) };
   }
+  const hasExplicitEmptyCheckoutEmail =
+    Boolean(order?.address && Object.prototype.hasOwnProperty.call(order.address, 'email')) &&
+    !String(order.address.email || '').trim();
+  if (hasExplicitEmptyCheckoutEmail) {
+    return { email: null, name: getCustomerDisplayName(order) };
+  }
   if (order?.userId) {
     try {
       const user = await User.findById(order.userId, 'email name').lean();

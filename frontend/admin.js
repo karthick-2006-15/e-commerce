@@ -783,7 +783,10 @@ function viewOrder(orderId) {
   const orderDateStr = o.createdAt ? new Date(o.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : formatDate(o.date);
   const customerName = `${o.address?.firstName || o.guestInfo?.name || o.customer || 'Customer'} ${o.address?.lastName || ''}`.trim();
   const customerPhone = o.address?.phone || o.guestInfo?.phone || '—';
-  const customerEmail = o.address?.email || o.guestInfo?.email || '—';
+  const rawCustomerEmail = String(o.address?.email || o.guestInfo?.email || '').trim();
+  const customerEmailHtml = rawCustomerEmail
+    ? escHtml(rawCustomerEmail)
+    : '<span style="color:var(--text2)">Not provided</span>';
   const subtotal = o.subtotal ?? (o.items || []).reduce((s, i) => s + (i.price || 0) * (i.qty || 1), 0);
   const discount = o.discount || 0;
   const deliveryCharge = o.deliveryCharge || 0;
@@ -827,8 +830,8 @@ function viewOrder(orderId) {
     <div style="background:var(--surface2);border-radius:var(--radius);padding:1rem;margin-bottom:1rem">
       <div style="font-size:0.72rem;color:var(--text2);text-transform:uppercase;margin-bottom:6px;font-weight:700">Customer &amp; Delivery Address</div>
       <div style="font-size:0.86rem;color:var(--text);line-height:1.65;word-break:break-word;">
-        <strong>${customerName}</strong><br>
-        <i class="ph ph-phone"></i> ${customerPhone} &nbsp;·&nbsp; <i class="ph ph-envelope"></i> ${customerEmail}<br>
+        <strong>${escHtml(customerName)}</strong><br>
+        <i class="ph ph-phone"></i> ${escHtml(customerPhone)} &nbsp;·&nbsp; <i class="ph ph-envelope"></i> ${customerEmailHtml}<br>
         ${o.address ? `${o.address.line1||''}${o.address.line2?', '+o.address.line2:''}<br>${o.address.city||''}, ${o.address.state||''} – <strong>${o.address.pincode||''}</strong>` : 'Address not available'}
       </div>
     </div>
@@ -998,9 +1001,9 @@ function renderCustomers(list) {
   document.getElementById('customerCount').textContent = list.length;
   document.getElementById('customersTable').innerHTML = list.length ? list.map(u => `
     <tr>
-      <td class="td-name">${u.name}</td>
-      <td>${u.email}</td>
-      <td>${u.phone || '-'}</td>
+      <td class="td-name">${escHtml(u.name || 'Customer')}</td>
+      <td>${u.email ? escHtml(u.email) : '<span style="color:var(--text2)">Not provided</span>'}</td>
+      <td>${escHtml(u.phone || '—')}</td>
       <td><span class="badge badge-orange">${u.orders || 0} orders</span></td>
       <td>${formatDate(u.createdAt)}</td>
       <td><div class="action-btns">
@@ -1010,7 +1013,12 @@ function renderCustomers(list) {
 }
 
 function searchCustomers(q) {
-  const list = allCustomers.filter(u => u.name.toLowerCase().includes(q.toLowerCase()) || u.email.toLowerCase().includes(q.toLowerCase()));
+  const query = String(q || '').toLowerCase();
+  const list = allCustomers.filter(u =>
+    String(u.name || '').toLowerCase().includes(query) ||
+    String(u.email || '').toLowerCase().includes(query) ||
+    String(u.phone || '').toLowerCase().includes(query)
+  );
   renderCustomers(list);
 }
 

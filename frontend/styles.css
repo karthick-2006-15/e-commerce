@@ -2125,6 +2125,188 @@ html, body { overflow-x: clip; max-width: 100vw; }
   transition: border-color var(--t-fast), box-shadow var(--t-fast);
 }
 .location-selector-bar:hover { border-color: var(--color-accent); }
+
+/* Smart Homepage PWA Install Promotion Banner */
+.install-promo-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  background: linear-gradient(135deg, var(--color-background) 0%, var(--color-surface) 100%);
+  border: 1px solid rgba(201, 150, 43, 0.48);
+  border-left: 3.5px solid var(--color-accent);
+  border-radius: var(--r);
+  padding: 0.62rem 0.85rem;
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+.install-promo-banner:hover {
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-sm);
+}
+.install-promo-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.install-promo-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+.install-promo-icon-wrap {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--white);
+  border: 1px solid rgba(201, 150, 43, 0.42);
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(31, 42, 68, 0.08);
+  overflow: hidden;
+}
+.install-promo-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+}
+.install-promo-copy {
+  min-width: 0;
+  flex: 1;
+}
+.install-promo-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.65px;
+  text-transform: uppercase;
+  color: var(--color-primary);
+  line-height: 1.25;
+}
+.install-promo-eyebrow i {
+  color: var(--color-accent);
+  font-size: 0.9rem;
+  flex-shrink: 0;
+}
+.install-promo-sub {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text2);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.install-promo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.install-promo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--color-cta);
+  color: var(--white);
+  border: none;
+  border-radius: var(--r-full);
+  padding: 0 15px;
+  min-height: 38px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.15px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(217, 72, 15, 0.24);
+  transition: background var(--t-fast), transform var(--t-fast), box-shadow var(--t-fast);
+}
+.install-promo-btn:hover:not(:disabled) {
+  background: var(--color-cta-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(217, 72, 15, 0.3);
+}
+.install-promo-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.install-promo-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: rgba(255, 252, 247, 0.85);
+  color: var(--text2);
+  font-size: 0.9rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.install-promo-dismiss:hover {
+  background: var(--white);
+  color: var(--color-primary);
+  border-color: var(--color-accent);
+}
+.install-promo-guide {
+  background: var(--white);
+  border: 1px solid rgba(201, 150, 43, 0.38);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--color-primary);
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.install-promo-guide i {
+  color: var(--color-cta);
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .install-promo-banner {
+    padding: 0.58rem 0.7rem;
+  }
+  .install-promo-main {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .install-promo-icon-wrap {
+    width: 38px;
+    height: 38px;
+  }
+  .install-promo-eyebrow {
+    font-size: 0.68rem;
+  }
+  .install-promo-sub {
+    font-size: 0.78rem;
+  }
+  .install-promo-actions {
+    width: 100%;
+    justify-content: space-between;
+    padding-left: 49px;
+  }
+  .install-promo-btn {
+    flex: 1;
+    min-height: 36px;
+    font-size: 0.8rem;
+    padding: 0 12px;
+  }
+}
 .loc-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .loc-pin-icon {
   width: 34px;

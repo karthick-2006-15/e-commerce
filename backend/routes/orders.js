@@ -184,8 +184,9 @@ orderRouter.get('/:orderId', optionalAuth, async (req, res) => {
     const isAdminUser = req.user && req.user.role === 'admin';
     const phoneMatch = req.query.phone && order.address?.phone &&
       cleanPhone(req.query.phone) === cleanPhone(order.address.phone);
-    const emailMatch = req.query.email && order.address?.email &&
-      String(req.query.email).trim().toLowerCase() === String(order.address.email).trim().toLowerCase();
+    const reqEmail = String(req.query.email || '').trim().toLowerCase();
+    const orderEmail = String(order.address?.email || '').trim().toLowerCase();
+    const emailMatch = Boolean(reqEmail && orderEmail && reqEmail === orderEmail);
 
     if (!isOwner && !isAdminUser && !phoneMatch && !emailMatch) {
       return res.status(403).json({ success: false, message: 'Not authorized to view this order' });

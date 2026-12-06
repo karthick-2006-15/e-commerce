@@ -29,15 +29,31 @@ const { getRequestId, classifyCheckoutError, logCheckoutEvent } = require('../ut
 // coalesce onto ONE Razorpay orders.create() call and never create duplicate Razorpay orders.
 const _inFlightCreateOrders = new Map();
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function validateAddress(address) {
   if (!address || typeof address !== 'object') return 'Delivery address is required';
   if (!address.firstName || !String(address.firstName).trim()) return 'First name is required';
   const digits = String(address.phone || '').replace(/\D/g, '');
   if (digits.length < 10) return 'Valid 10-digit phone number is required';
-  if (!address.email || !String(address.email).includes('@')) return 'Valid email is required';
+  if (address.email !== undefined && address.email !== null) {
+    if (typeof address.email !== 'string') return 'Please enter a valid email address';
+    const trimmedEmail = address.email.trim();
+    if (trimmedEmail.length > 0 && !EMAIL_RE.test(trimmedEmail)) {
+      return 'Please enter a valid email address';
+    }
+  }
   if (!address.line1 || !String(address.line1).trim()) return 'Delivery address line 1 is required';
   if (!address.pincode || !/^\d{6}$/.test(String(address.pincode).trim())) return 'Valid 6-digit pincode is required';
   return null;
+}
+
+function normalizeCheckoutAddress(address) {
+  const cleanEmail = typeof address?.email === 'string' ? address.email.trim() : '';
+  return {
+    ...address,
+    email: cleanEmail,
+  };
 }
 
 // ── CREATE TEMPORARY PAYMENT SESSION + RAZORPAY ORDER ─────────
@@ -64,6 +80,7 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 400, errorCategory: 'validation', retried: isRetry, detail: addrErr });
       return res.status(400).json({ success: false, message: addrErr });
     }
+    const normalizedAddress = normalizeCheckoutAddress(orderData.address);
     const mongoose = require('mongoose');
     if (mongoose.connection.readyState !== 1) {
       logCheckoutEvent({ requestId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 503, errorCategory: 'mongodb', retried: isRetry, detail: 'MongoDB not ready' });
@@ -141,7 +158,7 @@ router.post('/create-order', optionalAuth, async (req, res) => {
         // Keep address & deliverySlot fresh if customer edited them before retrying
         await PaymentSession.updateOne(
           { _id: existingSession._id, status: 'created' },
-          { $set: { address: orderData.address, deliverySlot: orderData.deliverySlot || '' } }
+          { $set: { address: normalizedAddress, deliverySlot: orderData.deliverySlot || '' } }
         ).catch(() => {});
         logCheckoutEvent({ requestId, sessionId: existingSession.sessionId, attemptKey: idempotencyKey, endpoint: '/api/payments/create-order', durationMs: Date.now() - reqStart, status: 200, errorCategory: 'ok', retried: true, timings, detail: 'Idempotent replay' });
         return res.json({
@@ -183,13 +200,13 @@ router.post('/create-order', optionalAuth, async (req, res) => {
         userId: req.user ? req.user.id : null,
         guestInfo: !req.user
           ? {
-              email: orderData.address.email,
-              phone: orderData.address.phone,
-              name: `${orderData.address.firstName} ${orderData.address.lastName || ''}`.trim(),
+              email: normalizedAddress.email || null,
+              phone: normalizedAddress.phone,
+              name: `${normalizedAddress.firstName} ${normalizedAddress.lastName || ''}`.trim(),
             }
           : null,
         items: validatedItems,
-        address: orderData.address,
+        address: normalizedAddress,
         deliverySlot: orderData.deliverySlot || '',
         subtotal,
         discount,

@@ -1765,7 +1765,7 @@ function renderCheckout() {
           <div class="form-group"><label>Last Name</label><input type="text" id="ch-lname" placeholder="Swamy" value="${safeSanitize(defLastName)}"/></div>
         </div>
         <div class="form-group"><label>Phone *</label><input type="tel" id="ch-phone" placeholder="9876543210" maxlength="10" inputmode="numeric" value="${safeSanitize(defPhone)}"/></div>
-        <div class="form-group"><label>Email *</label><input type="email" id="ch-email" placeholder="you@email.com" value="${safeSanitize(defEmail)}"/></div>
+        <div class="form-group"><label for="ch-email">Email Address (Optional)</label><input type="email" id="ch-email" placeholder="you@email.com (optional)" value="${safeSanitize(defEmail)}" autocomplete="email"/></div>
         <div class="form-group"><label>Address Line 1 *</label><input type="text" id="ch-addr1" placeholder="House/Flat no., Street name" value="${safeSanitize(defLine1)}"/></div>
         <div class="form-group"><label>Address Line 2</label><input type="text" id="ch-addr2" placeholder="Area, Landmark (optional)" value="${safeSanitize(defLine2)}"/></div>
         <div class="form-row">
@@ -1976,7 +1976,7 @@ async function placeOrder(isRetry = false) {
     firstName: document.getElementById('ch-fname')?.value.trim(),
     lastName:  document.getElementById('ch-lname')?.value.trim(),
     phone:     document.getElementById('ch-phone')?.value.replace(/\D/g, '').slice(-10),
-    email:     document.getElementById('ch-email')?.value.trim(),
+    email:     (document.getElementById('ch-email')?.value || '').trim(),
     line1:     document.getElementById('ch-addr1')?.value.trim(),
     line2:     document.getElementById('ch-addr2')?.value.trim(),
     city:      document.getElementById('ch-city')?.value.trim(),
@@ -1985,7 +1985,7 @@ async function placeOrder(isRetry = false) {
   };
   if (!addr.firstName)                              { showToast('Please enter your first name'); document.getElementById('ch-fname')?.focus(); return; }
   if (!addr.phone || !/^\d{10}$/.test(addr.phone))  { showToast('Please enter a valid 10-digit phone'); document.getElementById('ch-phone')?.focus(); return; }
-  if (!addr.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.email)) { showToast('Please enter a valid email'); document.getElementById('ch-email')?.focus(); return; }
+  if (addr.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr.email)) { showToast('Please enter a valid email address'); document.getElementById('ch-email')?.focus(); return; }
   if (!addr.line1)                                  { showToast('Please enter your delivery address'); document.getElementById('ch-addr1')?.focus(); return; }
   if (!addr.city)                                   { showToast('Please enter your city'); document.getElementById('ch-city')?.focus(); return; }
   if (!addr.pincode || !/^\d{6}$/.test(addr.pincode)) { showToast('Please enter a valid 6-digit pincode'); document.getElementById('ch-pin')?.focus(); return; }
@@ -2148,7 +2148,11 @@ async function openRazorpay(amount, addr, isRetry = false) {
           resetBtn(total);
         }
       },
-      prefill: { name: `${addr.firstName} ${addr.lastName || ''}`.trim(), email: addr.email, contact: addr.phone },
+      prefill: {
+        name: `${addr.firstName} ${addr.lastName || ''}`.trim(),
+        contact: addr.phone,
+        ...(addr.email ? { email: addr.email } : {}),
+      },
       theme: { color: '#D9480F' },
       modal: {
         ondismiss: () => {
@@ -2642,7 +2646,7 @@ function renderAccount() {
         <div style="flex:1;min-width:0">
           ${authUser ? `
             <div style="font-size:1.1rem;font-weight:700;color:var(--color-primary)">${safeSanitize(authUser.name)}</div>
-            <div style="font-size:0.82rem;color:var(--text2);word-break:break-word">${safeSanitize(authUser.email)}${authUser.phone ? ' · ' + safeSanitize(authUser.phone) : ''}</div>
+            <div style="font-size:0.82rem;color:var(--text2);word-break:break-word">${[authUser.email, authUser.phone].filter(Boolean).map(v => safeSanitize(v)).join(' · ')}</div>
           ` : `
             <div style="font-size:1.05rem;font-weight:700;color:var(--color-primary)">Welcome to Swamy Bakery</div>
             <div style="font-size:0.82rem;color:var(--text2)">Sign in to sync orders &amp; faster checkout</div>
@@ -2657,7 +2661,7 @@ function renderAccount() {
         <div class="account-menu-icon"><i class="ph ph-user-circle"></i></div>
         <div class="account-menu-text">
           <div class="account-menu-title">My Profile</div>
-          <div class="account-menu-sub">${authUser ? safeSanitize(authUser.email) : 'Sign in or create account'}</div>
+          <div class="account-menu-sub">${authUser ? safeSanitize(authUser.email || authUser.phone || authUser.name || 'Signed in') : 'Sign in or create account'}</div>
         </div>
         <i class="ph ph-caret-right account-menu-chevron"></i>
       </button>
@@ -2750,7 +2754,7 @@ function renderAccount() {
         ${authUser ? `
           <p style="font-size:0.88rem;color:var(--text2);line-height:1.8">
             <strong>Name:</strong> ${safeSanitize(authUser.name)}<br>
-            <strong>Email:</strong> ${safeSanitize(authUser.email)}<br>
+            <strong>Email:</strong> ${safeSanitize(authUser.email || 'Not provided')}<br>
             <strong>Phone:</strong> ${safeSanitize(authUser.phone || 'Not provided')}
           </p>` : `<p style="font-size:0.88rem;color:var(--text2);margin-bottom:0.8rem">You are browsing as a guest.</p><button type="button" class="btn-primary btn-sm" onclick="openLogin()">Login / Sign Up</button>`}
       </div>` : ''}
@@ -3512,6 +3516,8 @@ let _pushSubscribed = false;
 let _pushEndpoint = null;
 let _engagementCount = 0;
 let _installSheetShownThisSession = false;
+let _installPromptInFlight = false;
+let _appInstalledHandledThisSession = false;
 
 const INSTALL_DISMISS_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -3550,16 +3556,25 @@ function saveNotificationPrefsLocal(prefs) {
   localStorage.setItem('swamy_notif_prefs', JSON.stringify(prefs));
 }
 
+function isRunningStandalone() {
+  try {
+    return Boolean(
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true
+    );
+  } catch {
+    return Boolean(window.navigator && window.navigator.standalone === true);
+  }
+}
+
 function isIosSafari() {
   const ua = navigator.userAgent || '';
   const isIOS = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
-  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-  return isIOS && !isStandalone;
+  return isIOS && !isRunningStandalone();
 }
 
 function isAppInstalled() {
-  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-  return standalone || localStorage.getItem('swamy_pwa_installed') === '1';
+  return isRunningStandalone() || localStorage.getItem('swamy_pwa_installed') === '1';
 }
 
 function isInstallDismissedRecently() {
@@ -3568,8 +3583,50 @@ function isInstallDismissedRecently() {
   return (Date.now() - ts) < INSTALL_DISMISS_MS;
 }
 
+function shouldShowInstallPromoBanner() {
+  return !isAppInstalled() && !isInstallDismissedRecently();
+}
+
+function renderInstallBannerGuide(mode) {
+  const guide = document.getElementById('installPromoGuide');
+  if (!guide) return;
+  if (mode === 'ios') {
+    guide.innerHTML = `<i class="ph ph-export" aria-hidden="true"></i><span><strong>iPhone / iPad Safari:</strong> Tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> &rarr; <strong>Add</strong>.</span>`;
+    guide.style.display = 'flex';
+  } else if (mode === 'manual') {
+    guide.innerHTML = `<i class="ph ph-info" aria-hidden="true"></i><span>Open your browser menu (<strong>&#8942;</strong>) and choose <strong>Install app</strong> or <strong>Add to Home screen</strong>.</span>`;
+    guide.style.display = 'flex';
+  } else {
+    guide.style.display = 'none';
+    guide.innerHTML = '';
+  }
+}
+
 function updateInstallUI() {
   const installed = isAppInstalled();
+  const showBanner = shouldShowInstallPromoBanner();
+
+  const promoBanner = document.getElementById('installPromoBanner');
+  const locBar = document.getElementById('deliveryLocationBar');
+  if (promoBanner && locBar) {
+    if (showBanner) {
+      promoBanner.style.display = 'flex';
+      locBar.style.display = 'none';
+      if (isIosSafari()) {
+        renderInstallBannerGuide('ios');
+      } else if (_deferredInstallPrompt) {
+        renderInstallBannerGuide(null);
+      }
+    } else {
+      promoBanner.style.display = 'none';
+      locBar.style.display = '';
+      renderInstallBannerGuide(null);
+      if (typeof updateLocationHeaderUI === 'function') {
+        updateLocationHeaderUI();
+      }
+    }
+  }
+
   const deskBtn = document.getElementById('desktopInstallBtn');
   const deskLbl = document.getElementById('desktopInstallLabel');
   if (deskBtn && deskLbl) {
@@ -3580,6 +3637,26 @@ function updateInstallUI() {
   const mobLbl = document.getElementById('mobileMenuInstallLabel');
   if (mobLbl) {
     mobLbl.textContent = installed ? 'App Installed · Notifications' : 'Install Swamy Bakery App';
+  }
+}
+
+function dismissInstallPromoBanner() {
+  localStorage.setItem('swamy_pwa_dismissed_at', String(Date.now()));
+  renderInstallBannerGuide(null);
+  updateInstallUI();
+}
+
+function markAppInstalledAndRefreshUI() {
+  localStorage.setItem('swamy_pwa_installed', '1');
+  localStorage.removeItem('swamy_pwa_dismissed_at');
+  _deferredInstallPrompt = null;
+  dismissInstallSheet(false);
+  updateInstallUI();
+  if (_currentPage === 'account') renderAccount();
+  if (!_appInstalledHandledThisSession) {
+    _appInstalledHandledThisSession = true;
+    showToast('Swamy Bakery app installed!');
+    setTimeout(() => openNotifyOnboard(), 450);
   }
 }
 
@@ -3626,41 +3703,70 @@ function dismissInstallSheet(recordCooldown = true) {
   if (modal) modal.classList.remove('open');
   if (recordCooldown) {
     localStorage.setItem('swamy_pwa_dismissed_at', String(Date.now()));
+    updateInstallUI();
+  }
+}
+
+async function triggerPwaInstall(source = 'banner') {
+  if (isAppInstalled()) {
+    updateInstallUI();
+    return;
+  }
+  if (_installPromptInFlight) return;
+
+  if (_deferredInstallPrompt) {
+    _installPromptInFlight = true;
+    const bannerBtn = document.getElementById('installPromoBtn');
+    const bannerLbl = document.getElementById('installPromoBtnLabel');
+    if (bannerBtn) bannerBtn.disabled = true;
+    if (bannerLbl) bannerLbl.textContent = 'Installing...';
+    try {
+      const promptEvt = _deferredInstallPrompt;
+      _deferredInstallPrompt = null;
+      promptEvt.prompt();
+      const choice = await promptEvt.userChoice;
+      if (choice && choice.outcome === 'accepted') {
+        markAppInstalledAndRefreshUI();
+      } else {
+        localStorage.setItem('swamy_pwa_dismissed_at', String(Date.now()));
+        dismissInstallSheet(false);
+        updateInstallUI();
+      }
+    } catch {
+      updateInstallUI();
+    } finally {
+      _installPromptInFlight = false;
+      if (bannerBtn) bannerBtn.disabled = false;
+      if (bannerLbl) bannerLbl.textContent = 'Install App';
+    }
+    return;
+  }
+
+  // Browser does not support beforeinstallprompt (never show fake install success)
+  if (isIosSafari()) {
+    if (source === 'banner') {
+      renderInstallBannerGuide('ios');
+    } else {
+      openInstallSheet();
+    }
+    return;
+  }
+
+  if (source === 'banner') {
+    renderInstallBannerGuide('manual');
+  } else {
+    openInstallSheet();
   }
 }
 
 async function triggerInstallFromSheet() {
-  if (!_deferredInstallPrompt) {
-    if (isIosSafari()) showToast('Tap Share → "Add to Home Screen" to install on iPhone.');
-    return;
-  }
-  _deferredInstallPrompt.prompt();
-  const { outcome } = await _deferredInstallPrompt.userChoice;
-  _deferredInstallPrompt = null;
-  if (outcome === 'accepted') {
-    localStorage.setItem('swamy_pwa_installed', '1');
-    dismissInstallSheet(false);
-    updateInstallUI();
-    showToast('Swamy Bakery app installed!');
-    setTimeout(() => openNotifyOnboard(), 450);
-  } else {
-    dismissInstallSheet(true);
-  }
+  return triggerPwaInstall('sheet');
 }
 
 function trackInstallEngagement(page) {
-  const blockedPages = ['checkout', 'cart', 'order-success'];
-  if (blockedPages.includes(page)) return;
-  if (isAppInstalled() || isInstallDismissedRecently() || _installSheetShownThisSession) return;
-  _engagementCount += 1;
-  if (_engagementCount >= 2 && (_deferredInstallPrompt || isIosSafari())) {
-    _installSheetShownThisSession = true;
-    setTimeout(() => {
-      if (!blockedPages.includes(_currentPage) && !isAppInstalled() && !isInstallDismissedRecently()) {
-        openInstallSheet();
-      }
-    }, 1200);
-  }
+  // Homepage already renders a non-intrusive inline Install App banner;
+  // do not interrupt shopping with automatic modal popups.
+  if (page) _engagementCount += 1;
 }
 
 function openNotifyOnboard() {
@@ -3715,19 +3821,24 @@ if ('serviceWorker' in navigator) {
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {
-  if (isAppInstalled()) return;
+  if (isRunningStandalone()) return;
+  // Browser firing beforeinstallprompt proves the PWA is not currently installed
+  localStorage.removeItem('swamy_pwa_installed');
   e.preventDefault();
   _deferredInstallPrompt = e;
   updateInstallUI();
 });
 
 window.addEventListener('appinstalled', () => {
-  localStorage.setItem('swamy_pwa_installed', '1');
-  _deferredInstallPrompt = null;
-  updateInstallUI();
-  if (_currentPage === 'account') renderAccount();
-  setTimeout(() => openNotifyOnboard(), 450);
+  markAppInstalledAndRefreshUI();
 });
+
+try {
+  const standaloneMql = window.matchMedia && window.matchMedia('(display-mode: standalone)');
+  if (standaloneMql && typeof standaloneMql.addEventListener === 'function') {
+    standaloneMql.addEventListener('change', () => updateInstallUI());
+  }
+} catch {}
 
 async function loadNotificationPreferences() {
   try {
@@ -3902,7 +4013,7 @@ async function unsubscribePushNotifications() {
   }
 }
 
-updateInstallUI();
+// Initial updateInstallUI() is invoked after location state initializes at bottom of file.
 
 
 // ============================================================
@@ -4579,8 +4690,9 @@ document.addEventListener('click', (e) => {
   if (wrap && !wrap.contains(e.target)) closeSmartSearchDropdown();
 });
 
-// Boot location UI & saved account addresses (NEVER auto-requests GPS)
+// Boot PWA install banner, location UI & saved account addresses (NEVER auto-requests GPS)
 updateLocationHeaderUI();
+updateInstallUI();
 if (authToken) syncAccountAddresses();
 const _initSelAddr = getSelectedDeliveryAddress();
 if (_initSelAddr?.pincode && /^\d{6}$/.test(String(_initSelAddr.pincode))) {
