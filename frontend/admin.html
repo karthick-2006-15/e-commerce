@@ -81,6 +81,7 @@
           <h2 style="font-size:1.4rem;color:var(--text);margin-bottom:0.3rem">Admin Login</h2>
           <p style="font-size:0.85rem;color:var(--text2)">Swamy Bakery Control Panel</p>
         </div>
+        <div id="loginSessionNotice" style="display:none;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#92400E;border-radius:var(--radius);padding:0.7rem 0.85rem;font-size:0.8rem;line-height:1.4;margin-bottom:1rem"></div>
         <div class="form-group"><label>Email</label><input type="email" id="loginEmail" placeholder="admin@swamybakery.com" autocomplete="email"/></div>
         <div class="form-group"><label>Password</label><input type="password" id="loginPass" placeholder="Enter password" autocomplete="current-password"/></div>
         <button class="topbar-btn btn-primary" style="width:100%;padding:10px;font-size:0.9rem;border-radius:var(--radius)" onclick="adminLogin()">Login to Dashboard</button>
@@ -509,7 +510,7 @@
     </div>
     <div class="modal-footer">
       <button class="topbar-btn btn-ghost" onclick="closeModal('productModal')">Cancel</button>
-      <button class="topbar-btn btn-primary" onclick="saveProduct()">Save Product</button>
+      <button class="topbar-btn btn-primary" id="saveProductBtn" onclick="saveProduct()">Save Product</button>
     </div>
   </div>
 </div>

@@ -120,6 +120,7 @@ router.post('/upload', auth, isAdmin, async (req, res) => {
       url: stored.url,
       publicId: stored.publicId,
       storage: stored.storage,
+      ...(stored.warning ? { warning: stored.warning } : {}),
     });
   } catch (err) {
     return res.status(err.statusCode || 400).json({ success: false, message: err.message });

@@ -18,22 +18,56 @@ const CONTENT_TYPE_BY_EXT = {
 
 let _testCloudinaryHandlers = null;
 let _onCacheEvict = null;
+let _lastCloudinaryError = null;
 
 function setCloudinaryHandlersForTest(handlers) {
   _testCloudinaryHandlers = handlers || null;
+  if (!handlers) _lastCloudinaryError = null;
 }
 
 function registerMediaCacheEvictor(fn) {
   _onCacheEvict = typeof fn === 'function' ? fn : null;
 }
 
+function cleanEnvValue(val) {
+  let s = String(val || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function getCloudinaryConfig() {
-  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
-  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
-  const folder = String(process.env.CLOUDINARY_FOLDER || 'swamybakery/products').trim().replace(/^\/+|\/+$/g, '');
+  let cloudName = cleanEnvValue(process.env.CLOUDINARY_CLOUD_NAME);
+  let apiKey = cleanEnvValue(process.env.CLOUDINARY_API_KEY);
+  let apiSecret = cleanEnvValue(process.env.CLOUDINARY_API_SECRET);
+
+  // Also support standard CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@<cloud_name>
+  const cloudinaryUrl = cleanEnvValue(process.env.CLOUDINARY_URL);
+  if ((!cloudName || !apiKey || !apiSecret) && cloudinaryUrl && /^cloudinary:\/\//i.test(cloudinaryUrl)) {
+    try {
+      const parsed = new URL(cloudinaryUrl);
+      if (!apiKey && parsed.username) apiKey = decodeURIComponent(parsed.username).trim();
+      if (!apiSecret && parsed.password) apiSecret = decodeURIComponent(parsed.password).trim();
+      if (!cloudName && parsed.hostname) cloudName = parsed.hostname.trim();
+    } catch {}
+  }
+
+  const folder = cleanEnvValue(process.env.CLOUDINARY_FOLDER || 'swamybakery/products').replace(/^\/+|\/+$/g, '');
   const enabled = Boolean(cloudName && apiKey && apiSecret);
   return { enabled, cloudName, apiKey, apiSecret, folder };
+}
+
+function getCloudinaryHealth() {
+  const cfg = getCloudinaryConfig();
+  return {
+    configured: cfg.enabled,
+    cloudName: cfg.cloudName || null,
+    hasApiKey: Boolean(cfg.apiKey),
+    hasApiSecret: Boolean(cfg.apiSecret),
+    folder: cfg.folder,
+    lastError: _lastCloudinaryError,
+  };
 }
 
 function isBase64Image(val) {
@@ -113,21 +147,54 @@ function optimizeCloudinaryUrl(secureUrl) {
   return secureUrl.replace('/image/upload/', '/image/upload/f_auto,q_auto,w_900,c_limit/');
 }
 
+function formatCloudinaryAxiosError(err, action = 'upload') {
+  const upstreamStatus = err?.response?.status || err?.status || null;
+  const cloudMsg = err?.response?.data?.error?.message
+    || (typeof err?.response?.data?.error === 'string' ? err.response.data.error : '')
+    || err?.message
+    || 'Cloudinary request failed';
+  // Never expose api_secret or raw signatures in client-visible messages
+  const safeReason = String(cloudMsg).replace(/Invalid Signature\s+[a-f0-9]+/i, 'Invalid Signature').slice(0, 220);
+  _lastCloudinaryError = {
+    action,
+    upstreamStatus,
+    message: safeReason,
+    at: new Date().toISOString(),
+  };
+  const wrapped = new Error(
+    upstreamStatus === 401
+      ? `Cloudinary authentication failed (${safeReason}). Verify CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Render.`
+      : `Cloudinary ${action} failed${upstreamStatus ? ` (HTTP ${upstreamStatus})` : ''}: ${safeReason}`
+  );
+  // Map upstream Cloudinary failures (including upstream 401) to HTTP 502 so they NEVER masquerade as Admin JWT 401
+  wrapped.statusCode = 502;
+  wrapped.code = upstreamStatus === 401 ? 'CLOUDINARY_AUTH_ERROR' : 'CLOUDINARY_UPLOAD_ERROR';
+  wrapped.upstreamStatus = upstreamStatus;
+  return wrapped;
+}
+
 async function uploadToCloudinary({ buf, contentType, stem }) {
   const cfg = getCloudinaryConfig();
   const publicId = `${cfg.folder}/${stem}`;
 
   if (_testCloudinaryHandlers?.upload) {
-    const res = await _testCloudinaryHandlers.upload({ buf, contentType, publicId, folder: cfg.folder });
-    return {
-      url: optimizeCloudinaryUrl(res.secure_url || res.url),
-      publicId: res.public_id || publicId,
-      storage: 'cloudinary',
-    };
+    try {
+      const res = await _testCloudinaryHandlers.upload({ buf, contentType, publicId, folder: cfg.folder });
+      _lastCloudinaryError = null;
+      return {
+        url: optimizeCloudinaryUrl(res.secure_url || res.url),
+        publicId: res.public_id || publicId,
+        storage: 'cloudinary',
+      };
+    } catch (err) {
+      throw formatCloudinaryAxiosError(err, 'upload');
+    }
   }
 
   if (!cfg.enabled) {
-    throw new Error('Cloudinary is not configured');
+    const err = new Error('Cloudinary is not configured');
+    err.statusCode = 500;
+    throw err;
   }
 
   const timestamp = Math.floor(Date.now() / 1000);
@@ -135,7 +202,7 @@ async function uploadToCloudinary({ buf, contentType, stem }) {
   const signature = signCloudinaryParams(paramsToSign, cfg.apiSecret);
   const dataUri = `data:${contentType};base64,${buf.toString('base64')}`;
 
-  const form = new URLSearchParams();
+  const form = new FormData();
   form.append('file', dataUri);
   form.append('api_key', cfg.apiKey);
   form.append('timestamp', String(timestamp));
@@ -143,21 +210,23 @@ async function uploadToCloudinary({ buf, contentType, stem }) {
   form.append('overwrite', 'false');
   form.append('signature', signature);
 
-  const res = await axios.post(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
-    form.toString(),
-    {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      timeout: 15000,
-    }
-  );
-  const secureUrl = res.data?.secure_url;
-  if (!secureUrl) throw new Error('Cloudinary upload succeeded without secure_url');
-  return {
-    url: optimizeCloudinaryUrl(secureUrl),
-    publicId: res.data.public_id || publicId,
-    storage: 'cloudinary',
-  };
+  try {
+    const res = await axios.post(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`,
+      form,
+      { timeout: 15000 }
+    );
+    const secureUrl = res.data?.secure_url;
+    if (!secureUrl) throw new Error('Cloudinary upload succeeded without secure_url');
+    _lastCloudinaryError = null;
+    return {
+      url: optimizeCloudinaryUrl(secureUrl),
+      publicId: res.data.public_id || publicId,
+      storage: 'cloudinary',
+    };
+  } catch (err) {
+    throw formatCloudinaryAxiosError(err, 'upload');
+  }
 }
 
 async function destroyOnCloudinary(publicId) {
@@ -171,22 +240,23 @@ async function destroyOnCloudinary(publicId) {
 
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = signCloudinaryParams({ invalidate: 'true', public_id: publicId, timestamp }, cfg.apiSecret);
-  const form = new URLSearchParams();
+  const form = new FormData();
   form.append('public_id', publicId);
   form.append('invalidate', 'true');
   form.append('api_key', cfg.apiKey);
   form.append('timestamp', String(timestamp));
   form.append('signature', signature);
 
-  await axios.post(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/destroy`,
-    form.toString(),
-    {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      timeout: 10000,
-    }
-  );
-  return true;
+  try {
+    await axios.post(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/destroy`,
+      form,
+      { timeout: 10000 }
+    );
+    return true;
+  } catch (err) {
+    throw formatCloudinaryAxiosError(err, 'destroy');
+  }
 }
 
 /**
@@ -302,7 +372,23 @@ async function persistImageWithMeta(imageVal, nameHint = 'product') {
 
   const cfg = getCloudinaryConfig();
   if (cfg.enabled || _testCloudinaryHandlers?.upload) {
-    return uploadToCloudinary(parsed);
+    try {
+      return await uploadToCloudinary(parsed);
+    } catch (cloudErr) {
+      console.error(`[imageStorage] ${cloudErr.message}`);
+      // Resilient fallback: persist permanently to MongoDB Atlas MediaAsset so valid admin
+      // product saves NEVER fail due to upstream Cloudinary credential/network issues.
+      if (mongoose.connection.readyState === 1) {
+        const url = await persistImageBuffer(parsed.buf, parsed.filename, parsed.contentType);
+        return {
+          url,
+          publicId: url.startsWith('/api/media/') ? path.basename(url) : parsed.filename,
+          storage: url.startsWith('/api/media/') ? 'mongodb' : 'static',
+          warning: `${cloudErr.message} Saved permanently to database storage instead.`,
+        };
+      }
+      throw cloudErr;
+    }
   }
 
   const url = await persistImageBuffer(parsed.buf, parsed.filename, parsed.contentType);
@@ -374,7 +460,9 @@ module.exports = {
   PRODUCT_IMG_DIR,
   MAX_IMAGE_BYTES,
   CONTENT_TYPE_BY_EXT,
+  cleanEnvValue,
   getCloudinaryConfig,
+  getCloudinaryHealth,
   setCloudinaryHandlersForTest,
   registerMediaCacheEvictor,
   isBase64Image,

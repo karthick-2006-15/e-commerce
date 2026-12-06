@@ -14,6 +14,7 @@ const {
 } = require('../services/adminPush');
 const { getVapidConfigStatus } = require('../services/push');
 const { cleanEnvValue } = require('../services/razorpay');
+const { getCloudinaryHealth } = require('../utils/imageStorage');
 const mongoose = require('mongoose');
 
 const LOW_STOCK_THRESHOLD = 5;
@@ -23,6 +24,19 @@ router.use((req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.set('Pragma', 'no-cache');
   next();
+});
+
+// ── GET /api/admin/session (Lightweight JWT session validation for Admin Panel) ─
+router.get('/session', auth, isAdmin, (req, res) => {
+  res.json({
+    success: true,
+    user: {
+      id: req.user.id,
+      email: req.user.email || '',
+      role: req.user.role,
+    },
+    expiresAt: req.user.exp ? req.user.exp * 1000 : null,
+  });
 });
 
 // ── GET /api/admin/dashboard-stats (100% Live MongoDB Data) ───
@@ -302,6 +316,7 @@ router.get('/config-health', auth, isAdmin, (req, res) => {
     smtp: {
       configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD),
     },
+    cloudinary: getCloudinaryHealth(),
   });
 });
 

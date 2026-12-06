@@ -53,13 +53,108 @@ function authHeaders(extra = {}) {
 }
 
 // ============================================================
-// INIT
+// INIT & SESSION MANAGEMENT (Preserves Unsaved Form Work on Expiry)
 // ============================================================
-window.onload = () => {
+let _reauthPreservingWork = false;
+let _savingProduct = false;
+
+function isAdminJwtExpired(token) {
+  if (!token || typeof token !== 'string') return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return true;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64));
+    if (!payload.exp) return false;
+    return (payload.exp * 1000) <= (Date.now() + 15000);
+  } catch {
+    return true;
+  }
+}
+
+function isAnyAdminModalOpen() {
+  return Boolean(document.querySelector('.modal-overlay.open'));
+}
+
+function setLoginNotice(message) {
+  const el = document.getElementById('loginSessionNotice');
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.style.display = 'block';
+  } else {
+    el.textContent = '';
+    el.style.display = 'none';
+  }
+}
+
+function showLoginScreen({ overlay = false, notice = '' } = {}) {
+  const ls = document.getElementById('loginScreen');
+  if (!ls) return;
+  setLoginNotice(notice);
+  if (overlay) {
+    ls.style.position = 'fixed';
+    ls.style.inset = '0';
+    ls.style.zIndex = '2500';
+    ls.style.minHeight = '100vh';
+    ls.style.background = 'rgba(15, 23, 42, 0.72)';
+    ls.style.backdropFilter = 'blur(6px)';
+    ls.style.padding = '1rem';
+  } else {
+    ls.style.position = '';
+    ls.style.inset = '';
+    ls.style.zIndex = '';
+    ls.style.minHeight = 'calc(100vh - 60px)';
+    ls.style.background = '';
+    ls.style.backdropFilter = '';
+    ls.style.padding = '';
+  }
+  ls.style.display = 'flex';
+}
+
+function handleAdminSessionExpired(reason, { preserveWork = false } = {}) {
+  localStorage.removeItem('admin_token');
+  adminToken = null;
+  isLoggedIn = false;
+  const keepOpen = preserveWork || isAnyAdminModalOpen();
+  _reauthPreservingWork = keepOpen;
+  const msg = keepOpen
+    ? `${reason || 'Your admin session has expired.'} Please sign in again — your entered form details and selected image are preserved.`
+    : `${reason || 'Your admin session has expired.'} Please log in again.`;
+  toast(keepOpen ? 'Session expired. Sign in to save — your form data is safe.' : 'Session expired. Please log in again.', 'red');
+  showLoginScreen({ overlay: keepOpen, notice: msg });
+}
+
+async function verifyStoredAdminSession() {
+  if (!adminToken || isAdminJwtExpired(adminToken)) {
+    if (adminToken) {
+      localStorage.removeItem('admin_token');
+      adminToken = null;
+      showLoginScreen({ overlay: false, notice: 'Your previous admin session expired. Please sign in again.' });
+    }
+    return false;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/admin/session`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) {
+      localStorage.removeItem('admin_token');
+      adminToken = null;
+      showLoginScreen({ overlay: false, notice: 'Your admin session is no longer valid. Please sign in again.' });
+      return false;
+    }
+    return true;
+  } catch {
+    // Allow dashboard render on transient network blip; API actions will enforce auth cleanly
+    return true;
+  }
+}
+
+window.onload = async () => {
   updateClock();
   setInterval(updateClock, 1000);
   if (adminToken) {
-    showDashboard();
+    const valid = await verifyStoredAdminSession();
+    if (valid) showDashboard();
   }
 };
 
@@ -104,13 +199,24 @@ async function adminLogin() {
       }
       adminToken = data.token;
       localStorage.setItem('admin_token', adminToken);
+      document.getElementById('loginPass').value = '';
+      setLoginNotice('');
 
       if (data.user?.name) {
         document.getElementById('adminName').textContent = data.user.name;
       }
 
-      showDashboard();
-      toast('Welcome back, Admin! <i class="ph ph-confetti"></i>', 'green');
+      if (_reauthPreservingWork) {
+        _reauthPreservingWork = false;
+        document.getElementById('loginScreen').style.display = 'none';
+        const bnav = document.getElementById('adminBottomNav');
+        if (bnav) bnav.classList.add('logged-in');
+        isLoggedIn = true;
+        toast('Session restored! Click Save Product to finish saving.', 'green');
+      } else {
+        showDashboard();
+        toast('Welcome back, Admin! <i class="ph ph-confetti"></i>', 'green');
+      }
     } else {
       errEl.textContent = data.message || 'Invalid credentials';
       errEl.style.color = 'var(--red)';
@@ -205,8 +311,7 @@ async function loadDashboard() {
   try {
     const res = await fetch(`${API_BASE}/admin/dashboard-stats`, { headers: authHeaders() });
     if (res.status === 401 || res.status === 403) {
-      toast('Session expired or unauthorized. Please log in again.', 'red');
-      logout();
+      handleAdminSessionExpired('Session expired or unauthorized.', { preserveWork: isAnyAdminModalOpen() });
       return;
     }
     const data = await res.json();
@@ -492,6 +597,11 @@ async function openProductModal(id = null) {
 }
 
 async function saveProduct() {
+  if (_savingProduct) return;
+  if (!adminToken || isAdminJwtExpired(adminToken)) {
+    handleAdminSessionExpired('Your admin session has expired.', { preserveWork: true });
+    return;
+  }
   const name = document.getElementById('p-name').value.trim();
   const price = document.getElementById('p-price').value;
   if (!name || !price) { toast('Name and price are required', 'red'); return; }
@@ -524,6 +634,10 @@ async function saveProduct() {
     seoContent:(document.getElementById('p-seo-content')?.value || '').trim(),
   };
 
+  const saveBtn = document.getElementById('saveProductBtn');
+  _savingProduct = true;
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
+
   try {
     const method = editingProductId ? 'PUT' : 'POST';
     const url    = editingProductId ? `${API_BASE}/products/${editingProductId}` : `${API_BASE}/products`;
@@ -532,17 +646,32 @@ async function saveProduct() {
       headers: authHeaders(),
       body: JSON.stringify(productData),
     });
-    const data = await res.json();
-    if (data.success) {
-      toast(editingProductId ? 'Product updated!' : 'Product added!', 'green');
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      handleAdminSessionExpired(data.message || 'Your admin session expired.', { preserveWork: true });
+      return;
+    }
+    if (res.status === 403) {
+      toast(data.message || 'Access denied. Admin privileges required.', 'red');
+      return;
+    }
+    if (res.ok && data.success) {
+      if (data.imageStorageWarning) {
+        toast((editingProductId ? 'Product updated!' : 'Product added!') + ' (Saved to permanent DB — check Cloudinary keys in Render)', 'default');
+      } else {
+        toast(editingProductId ? 'Product updated!' : 'Product added!', 'green');
+      }
       closeModal('productModal');
       loadProducts();
       return;
     } else {
-      toast('Error: ' + (data.message || 'Save failed'), 'red');
+      toast('Error: ' + (data.message || `Save failed (HTTP ${res.status})`), 'red');
     }
   } catch (e) {
     toast('Network error: ' + e.message, 'red');
+  } finally {
+    _savingProduct = false;
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Product'; }
   }
 }
 
@@ -553,7 +682,15 @@ async function deleteProduct(id) {
       method: 'DELETE',
       headers: authHeaders()
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      handleAdminSessionExpired(data.message || 'Your admin session expired.', { preserveWork: false });
+      return;
+    }
+    if (res.status === 403) {
+      toast(data.message || 'Access denied. Admin privileges required.', 'red');
+      return;
+    }
     if (!data.success) { toast('Server error: ' + (data.message||'Delete failed'), 'red'); return; }
     allProducts = allProducts.filter(p => p.id !== id && p._id !== id);
     renderProducts(allProducts);
@@ -572,7 +709,7 @@ async function loadOrders() {
 
   try {
     const res  = await fetch(`${API_BASE}/orders/all`, { headers: authHeaders() });
-    if (res.status === 401 || res.status === 403) { logout(); return; }
+    if (res.status === 401 || res.status === 403) { handleAdminSessionExpired('Session expired or unauthorized.', { preserveWork: isAnyAdminModalOpen() }); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     allOrders = data.orders || [];
@@ -841,7 +978,7 @@ async function retryFailedShiprocket() {
 async function loadCustomers() {
   try {
     const res  = await fetch(`${API_BASE}/users`, { headers: authHeaders() });
-    if (res.status === 401 || res.status === 403) { logout(); return; }
+    if (res.status === 401 || res.status === 403) { handleAdminSessionExpired('Session expired or unauthorized.', { preserveWork: isAnyAdminModalOpen() }); return; }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     allCustomers = data.users || [];
@@ -984,7 +1121,12 @@ async function saveCategory() {
       headers: authHeaders(),
       body: JSON.stringify(payload)
     });
-    if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed'); }
+    if (res.status === 401) {
+      const e = await res.json().catch(() => ({}));
+      handleAdminSessionExpired(e.message || 'Your admin session expired.', { preserveWork: true });
+      return;
+    }
+    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || e.message || 'Failed'); }
     toast('Category added!', 'green');
     closeModal('catModal');
     loadCategories();
@@ -1063,7 +1205,12 @@ async function saveCoupon() {
       headers: authHeaders(),
       body: JSON.stringify(payload)
     });
-    if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Failed'); }
+    if (res.status === 401) {
+      const e = await res.json().catch(() => ({}));
+      handleAdminSessionExpired(e.message || 'Your admin session expired.', { preserveWork: true });
+      return;
+    }
+    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || e.message || 'Failed'); }
     toast('Coupon created!', 'green');
     closeModal('couponModal');
     document.getElementById('cp-code').value = '';
@@ -1106,7 +1253,7 @@ async function deleteCoupon(id) {
 async function loadCampaignStats() {
   try {
     const res = await fetch(`${API_BASE}/push/stats`, { headers: authHeaders() });
-    if (res.status === 401 || res.status === 403) { logout(); return; }
+    if (res.status === 401 || res.status === 403) { handleAdminSessionExpired('Session expired or unauthorized.', { preserveWork: isAnyAdminModalOpen() }); return; }
     const data = await res.json();
     if (data.success) {
       document.getElementById('push-total').textContent = data.total ?? 0;
@@ -1153,7 +1300,7 @@ async function sendPushCampaign() {
 async function loadSecurityEvents() {
   try {
     const res = await fetch(`${API_BASE}/security/events?limit=50`, { headers: authHeaders() });
-    if (res.status === 401 || res.status === 403) { logout(); return; }
+    if (res.status === 401 || res.status === 403) { handleAdminSessionExpired('Session expired or unauthorized.', { preserveWork: isAnyAdminModalOpen() }); return; }
     const data = await res.json();
     if (!data.success) return;
     document.getElementById('sec-critical').textContent = data.summary24h?.critical ?? 0;

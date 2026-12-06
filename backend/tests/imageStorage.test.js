@@ -11,11 +11,15 @@ if (process.env.TEST_MONGO_URI) {
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
 process.env.RAZORPAY_MODE = 'test';
 
+const fs = require('node:fs');
+const path = require('node:path');
+const bcrypt = require('bcryptjs');
 const app = require('../server');
+const User = require('../models/User');
 const Product = require('../models/Product');
 const MediaAsset = require('../models/MediaAsset');
 const SecurityEvent = require('../models/SecurityEvent');
-const { setCloudinaryHandlersForTest } = require('../utils/imageStorage');
+const { setCloudinaryHandlersForTest, getCloudinaryConfig, cleanEnvValue } = require('../utils/imageStorage');
 const { evictMediaCache } = require('../routes/media');
 
 function httpRequest(server, method, reqPath, body = null, headers = {}) {
@@ -408,5 +412,201 @@ describe('Permanent Image Storage Architecture (Cloudinary + MongoDB Atlas Fallb
     const markerRes = await httpRequest(server, 'GET', '/vendor/leaflet/images/marker-icon.png');
     assert.equal(markerRes.status, 200);
     assert.equal(markerRes.headers['content-type'], 'image/png');
+  });
+
+  it('completes all 10 admin auth, product creation, expired/missing/invalid JWT, non-admin, and Cloudinary 401 resilience checks', async () => {
+    const ts = Date.now();
+    const tempEmail = `temp-admin-auth-${ts}@swamybakery.test`;
+    const tempPass = 'AdminTest#2026!';
+    const hashedPassword = await bcrypt.hash(tempPass, 10);
+    const tempAdmin = await User.create({
+      name: 'Temp Auth Admin',
+      email: tempEmail,
+      phone: '9000000099',
+      password: hashedPassword,
+      role: 'admin',
+      tokenVersion: 0,
+    });
+
+    const localCreatedProducts = [];
+    const localCreatedMedia = [];
+
+    try {
+      // 1. Real Admin Login -> valid JWT + GET /api/admin/session succeeds
+      const loginRes = await httpRequest(server, 'POST', '/api/users/login', {
+        email: tempEmail,
+        password: tempPass,
+      });
+      assert.equal(loginRes.status, 200);
+      assert.equal(loginRes.json.success, true);
+      assert.ok(loginRes.json.token, 'Admin login must return JWT token');
+      assert.equal(loginRes.json.user.role, 'admin');
+      const liveAdminJwt = loginRes.json.token;
+
+      const sessRes = await httpRequest(server, 'GET', '/api/admin/session', null, {
+        Authorization: `Bearer ${liveAdminJwt}`,
+      });
+      assert.equal(sessRes.status, 200);
+      assert.equal(sessRes.json.user.role, 'admin');
+      assert.ok(sessRes.json.expiresAt > Date.now());
+
+      // 2. Create a product with an image using the real logged-in admin JWT
+      setCloudinaryHandlersForTest(null);
+      const img1 = makePngDataUri(`auth-create-${ts}`);
+      const prodWithImgRes = await httpRequest(
+        server, 'POST', '/api/products',
+        { name: `Auth Snack ${ts}`, category: 'Chips', pricePerKg: 420, image: img1, desc: 'Freshly fried', ingredients: 'Banana, Oil', tags: ['fresh', 'chips'] },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(prodWithImgRes.status, 201);
+      const p1 = prodWithImgRes.json.product;
+      localCreatedProducts.push(p1._id);
+      localCreatedMedia.push(p1.imagePublicId);
+      assert.ok(p1.image.startsWith('/api/media/'));
+      assert.equal((await httpRequest(server, 'GET', p1.image)).status, 200);
+
+      // 3. Create a product without uploading a new image (empty image / existing URL)
+      const prodNoImgRes = await httpRequest(
+        server, 'POST', '/api/products',
+        { name: `NoImg Snack ${ts}`, category: 'Chips', pricePerKg: 350, image: '' },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(prodNoImgRes.status, 201);
+      localCreatedProducts.push(prodNoImgRes.json.product._id);
+      assert.equal(prodNoImgRes.json.product.image, '');
+
+      // 4. Edit existing product without changing image (preserves image + metadata)
+      const editRes = await httpRequest(
+        server, 'PUT', `/api/products/${p1._id}`,
+        { name: `Auth Snack Edited ${ts}`, pricePerKg: 440, image: p1.image },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(editRes.status, 200);
+      assert.equal(editRes.json.product.image, p1.image);
+      assert.equal(editRes.json.product.pricePerKg, 440);
+      assert.equal((await httpRequest(server, 'GET', p1.image)).status, 200);
+
+      // 5. Replace existing product image -> new returns 200, old cleaned up (404)
+      const img2 = makeJpegDataUri(`auth-replace-${ts}`);
+      const repRes = await httpRequest(
+        server, 'PUT', `/api/products/${p1._id}`,
+        { image: img2 },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(repRes.status, 200);
+      const p1Rep = repRes.json.product;
+      localCreatedMedia.push(p1Rep.imagePublicId);
+      assert.equal((await httpRequest(server, 'GET', p1Rep.image)).status, 200);
+      assert.equal((await httpRequest(server, 'GET', p1.image)).status, 404);
+
+      // 6. Expired JWT handling -> 401 across products, media upload, and admin session
+      const expiredJwt = jwt.sign(
+        { id: String(tempAdmin._id), email: tempEmail, role: 'admin', tv: 0 },
+        process.env.JWT_SECRET,
+        { expiresIn: -10 }
+      );
+      for (const [m, ep, body] of [
+        ['GET', '/api/admin/session', null],
+        ['POST', '/api/products', { name: 'Expired Test', category: 'Chips', pricePerKg: 300 }],
+        ['POST', '/api/media/upload', { image: img1, nameHint: 'expired' }],
+      ]) {
+        const r = await httpRequest(server, m, ep, body, { Authorization: `Bearer ${expiredJwt}` });
+        assert.equal(r.status, 401, `Expired JWT must return 401 on ${m} ${ep}`);
+        assert.match(r.json.message, /expired|invalid/i);
+      }
+
+      // 7. Missing JWT handling -> 401
+      for (const [m, ep, body] of [
+        ['GET', '/api/admin/session', null],
+        ['POST', '/api/products', { name: 'Missing Auth', category: 'Chips', pricePerKg: 300 }],
+        ['POST', '/api/media/upload', { image: img1, nameHint: 'missing' }],
+      ]) {
+        const r = await httpRequest(server, m, ep, body);
+        assert.equal(r.status, 401, `Missing JWT must return 401 on ${m} ${ep}`);
+      }
+
+      // 8. Invalid JWT handling -> 401
+      const wrongSecretJwt = jwt.sign({ id: String(tempAdmin._id), role: 'admin' }, 'wrong-secret-xyz');
+      for (const badTok of ['not.a.valid.jwt', wrongSecretJwt]) {
+        const r = await httpRequest(server, 'POST', '/api/products', { name: 'Bad JWT', category: 'Chips', pricePerKg: 300 }, {
+          Authorization: `Bearer ${badTok}`,
+        });
+        assert.equal(r.status, 401);
+      }
+
+      // 9. Non-admin user attempting product creation & image upload -> 403
+      const custProdRes = await httpRequest(
+        server, 'POST', '/api/products',
+        { name: 'Customer Hack', category: 'Chips', pricePerKg: 300, image: img1 },
+        { Authorization: `Bearer ${customerToken}` }
+      );
+      assert.equal(custProdRes.status, 403);
+      assert.equal((await httpRequest(server, 'GET', '/api/admin/session', null, { Authorization: `Bearer ${customerToken}` })).status, 403);
+
+      // 10a. Cloudinary upstream 401 (e.g. bad Render API key) must NEVER masquerade as Admin 401
+      //      and must fall back cleanly to permanent MongoDB Atlas MediaAsset + log safe health diagnostic
+      let cloudUploadAttempts = 0;
+      setCloudinaryHandlersForTest({
+        upload: async () => {
+          cloudUploadAttempts++;
+          const axErr = new Error('Request failed with status code 401');
+          axErr.response = { status: 401, data: { error: { message: 'Invalid api_key 123456' } } };
+          throw axErr;
+        },
+      });
+      const fallbackImg = makePngDataUri(`cloud-401-fallback-${ts}`);
+      const fbRes = await httpRequest(
+        server, 'POST', '/api/products',
+        { name: `CloudFallback ${ts}`, category: 'Chips', pricePerKg: 500, image: fallbackImg },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(fbRes.status, 201, 'Upstream Cloudinary 401 must fall back to MongoDB permanent storage instead of failing with misleading 401');
+      assert.equal(fbRes.json.product.imageStorage, 'mongodb');
+      assert.ok(fbRes.json.product.image.startsWith('/api/media/'));
+      assert.match(String(fbRes.json.imageStorageWarning || ''), /Cloudinary authentication failed/i);
+      localCreatedProducts.push(fbRes.json.product._id);
+      localCreatedMedia.push(fbRes.json.product.imagePublicId);
+      assert.equal((await httpRequest(server, 'GET', fbRes.json.product.image)).status, 200);
+
+      // Config health reports Cloudinary lastError safely without exposing secrets
+      const healthRes = await httpRequest(server, 'GET', '/api/admin/config-health', null, {
+        Authorization: `Bearer ${liveAdminJwt}`,
+      });
+      assert.equal(healthRes.status, 200);
+      assert.ok(healthRes.json.cloudinary);
+      assert.equal(healthRes.json.cloudinary.lastError?.upstreamStatus, 401);
+
+      // 10b. Failed product creation (e.g. duplicate slug / invalid price) must NOT invoke image upload
+      cloudUploadAttempts = 0;
+      const failBeforeUpload = await httpRequest(
+        server, 'POST', '/api/products',
+        { name: `Invalid Price ${ts}`, category: 'Chips', pricePerKg: -50, image: makePngDataUri(`never-upload-${ts}`) },
+        { Authorization: `Bearer ${liveAdminJwt}` }
+      );
+      assert.equal(failBeforeUpload.status, 400);
+      assert.equal(cloudUploadAttempts, 0, 'Validation failure must happen before any Cloudinary/media upload');
+
+      // 10c. Env sanitizer strips wrapping quotes cleanly
+      assert.equal(cleanEnvValue('"my_cloud"'), 'my_cloud');
+      assert.equal(cleanEnvValue(" 'secret_123' "), 'secret_123');
+      assert.equal(typeof getCloudinaryConfig().enabled, 'boolean');
+
+      // 10d. Verify frontend admin.js preserves form data on 401 & prevents double-submit
+      const adminJs = fs.readFileSync(path.join(__dirname, '../../frontend/admin.js'), 'utf8');
+      assert.ok(adminJs.includes('handleAdminSessionExpired'), 'admin.js must handle expired sessions gracefully');
+      assert.ok(adminJs.includes('_reauthPreservingWork'), 'admin.js must preserve unsaved product form & image across re-login');
+      assert.ok(adminJs.includes('/admin/session'), 'admin.js must validate stored JWT on load');
+      assert.ok(adminJs.includes('_savingProduct'), 'admin.js must prevent double-submit duplicate uploads');
+    } finally {
+      setCloudinaryHandlersForTest(null);
+      if (localCreatedProducts.length) {
+        await Product.deleteMany({ _id: { $in: localCreatedProducts } });
+      }
+      if (localCreatedMedia.length) {
+        await MediaAsset.deleteMany({ filename: { $in: localCreatedMedia } });
+        for (const f of localCreatedMedia) evictMediaCache(f);
+      }
+      await User.deleteOne({ _id: tempAdmin._id });
+    }
   });
 });

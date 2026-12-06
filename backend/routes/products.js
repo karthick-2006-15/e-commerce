@@ -6,7 +6,7 @@ const Product = require('../models/Product');
 const Category = require('../models/Category');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
-const { isSafeImage, persistImageWithMeta, deleteStoredImageIfUnreferenced } = require('../utils/imageStorage');
+const { isBase64Image, isSafeImage, persistImageWithMeta, deleteStoredImageIfUnreferenced } = require('../utils/imageStorage');
 const { getCache, setCache, invalidateCache } = require('../utils/cache');
 
 function escapeRegex(str) {
@@ -329,39 +329,53 @@ router.post('/', auth, isAdmin, async (req, res) => {
       return res.status(slugRes.statusCode || 400).json({ success: false, message: slugRes.error });
     }
 
+    const uploadedNewImage = Boolean(image && isBase64Image(image));
     const storedMedia = image ? await persistImageWithMeta(image, name) : { url: '', publicId: '', storage: '' };
 
-    const created = await Product.create({
-      name:          String(name).trim(),
-      slug:          slugRes.slug,
-      seoTitle:      seoTitle ? String(seoTitle).trim() : '',
-      seoDescription:seoDescription ? String(seoDescription).trim() : '',
-      imageAlt:      imageAlt ? String(imageAlt).trim() : '',
-      seoContent:    seoContent ? String(seoContent).trim() : '',
-      category:      catResolution.category,
-      categories:    catResolution.categories,
-      categoryNames: catResolution.categoryNames,
-      price:         parsedPrice,
-      pricePerKg:    parsedPrice,
-      oldPrice:      parseFloat(oldPrice) || 0,
-      weight:        weight      || '',
-      badge:         badge       || '',
-      rating:        parseFloat(rating)   || 4.5,
-      emoji:         emoji       || '🍰',
-      image:         storedMedia.url,
-      imagePublicId: storedMedia.publicId,
-      imageStorage:  storedMedia.storage,
-      description:   desc || description || '',
-      ingredients:   ingredients || '',
-      tags:          tags        || [],
-      stock:         parsedStock,
-      active:        active !== undefined ? Boolean(active) : true,
-      reviews:       0,
-    });
+    let created;
+    try {
+      created = await Product.create({
+        name:          String(name).trim(),
+        slug:          slugRes.slug,
+        seoTitle:      seoTitle ? String(seoTitle).trim() : '',
+        seoDescription:seoDescription ? String(seoDescription).trim() : '',
+        imageAlt:      imageAlt ? String(imageAlt).trim() : '',
+        seoContent:    seoContent ? String(seoContent).trim() : '',
+        category:      catResolution.category,
+        categories:    catResolution.categories,
+        categoryNames: catResolution.categoryNames,
+        price:         parsedPrice,
+        pricePerKg:    parsedPrice,
+        oldPrice:      parseFloat(oldPrice) || 0,
+        weight:        weight      || '',
+        badge:         badge       || '',
+        rating:        parseFloat(rating)   || 4.5,
+        emoji:         emoji       || '🍰',
+        image:         storedMedia.url,
+        imagePublicId: storedMedia.publicId,
+        imageStorage:  storedMedia.storage,
+        description:   desc || description || '',
+        ingredients:   ingredients || '',
+        tags:          tags        || [],
+        stock:         parsedStock,
+        active:        active !== undefined ? Boolean(active) : true,
+        reviews:       0,
+      });
+    } catch (createErr) {
+      // Prevent orphan/duplicate image uploads if product creation fails after image upload
+      if (uploadedNewImage && storedMedia.url) {
+        try { await deleteStoredImageIfUnreferenced(storedMedia); } catch {}
+      }
+      throw createErr;
+    }
     invalidateCache('products');
     invalidateCache('categories');
     invalidateCache('seo');
-    res.status(201).json({ success: true, product: created });
+    res.status(201).json({
+      success: true,
+      product: created,
+      ...(storedMedia.warning ? { imageStorageWarning: storedMedia.warning } : {}),
+    });
   } catch (err) {
     res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
@@ -405,38 +419,52 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
 
     const incomingImage = image !== undefined ? String(image || '').trim() : undefined;
     const isUnchangedImage = incomingImage !== undefined && incomingImage === String(previousProduct.image || '').trim();
+    const uploadedNewImage = Boolean(incomingImage && !isUnchangedImage && isBase64Image(incomingImage));
     const storedMedia = incomingImage !== undefined && !isUnchangedImage
       ? (incomingImage ? await persistImageWithMeta(incomingImage, name || req.params.id) : { url: '', publicId: '', storage: '' })
       : null;
 
-    const updated = await Product.findByIdAndUpdate(
-      req.params.id,
-      {
-        ...(name        && { name: String(name).trim() }),
-        ...(resolvedSlug !== undefined && { slug: resolvedSlug }),
-        ...(seoTitle !== undefined && { seoTitle: String(seoTitle || '').trim() }),
-        ...(seoDescription !== undefined && { seoDescription: String(seoDescription || '').trim() }),
-        ...(imageAlt !== undefined && { imageAlt: String(imageAlt || '').trim() }),
-        ...(seoContent !== undefined && { seoContent: String(seoContent || '').trim() }),
-        ...(catResolution.category      !== undefined && { category: catResolution.category }),
-        ...(catResolution.categories    !== undefined && { categories: catResolution.categories }),
-        ...(catResolution.categoryNames !== undefined && { categoryNames: catResolution.categoryNames }),
-        ...(parsedPrice !== undefined && { price: parsedPrice, pricePerKg: parsedPrice }),
-        ...(oldPrice !== undefined && { oldPrice: parseFloat(oldPrice) || 0 }),
-        ...(weight      !== undefined && { weight }),
-        ...(badge       !== undefined && { badge }),
-        ...(rating      !== undefined && { rating: parseFloat(rating) }),
-        ...(emoji       && { emoji }),
-        ...(storedMedia !== null && { image: storedMedia.url, imagePublicId: storedMedia.publicId, imageStorage: storedMedia.storage }),
-        ...((desc !== undefined || description !== undefined) && { description: desc ?? description }),
-        ...(ingredients !== undefined && { ingredients }),
-        ...(tags        !== undefined && { tags }),
-        ...(parsedStock !== undefined && { stock: parsedStock }),
-        ...(active      !== undefined && { active: Boolean(active) }),
-      },
-      { returnDocument: 'after' }
-    );
-    if (!updated) return res.status(404).json({ success: false, message: 'Product not found' });
+    let updated;
+    try {
+      updated = await Product.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...(name        && { name: String(name).trim() }),
+          ...(resolvedSlug !== undefined && { slug: resolvedSlug }),
+          ...(seoTitle !== undefined && { seoTitle: String(seoTitle || '').trim() }),
+          ...(seoDescription !== undefined && { seoDescription: String(seoDescription || '').trim() }),
+          ...(imageAlt !== undefined && { imageAlt: String(imageAlt || '').trim() }),
+          ...(seoContent !== undefined && { seoContent: String(seoContent || '').trim() }),
+          ...(catResolution.category      !== undefined && { category: catResolution.category }),
+          ...(catResolution.categories    !== undefined && { categories: catResolution.categories }),
+          ...(catResolution.categoryNames !== undefined && { categoryNames: catResolution.categoryNames }),
+          ...(parsedPrice !== undefined && { price: parsedPrice, pricePerKg: parsedPrice }),
+          ...(oldPrice !== undefined && { oldPrice: parseFloat(oldPrice) || 0 }),
+          ...(weight      !== undefined && { weight }),
+          ...(badge       !== undefined && { badge }),
+          ...(rating      !== undefined && { rating: parseFloat(rating) }),
+          ...(emoji       && { emoji }),
+          ...(storedMedia !== null && { image: storedMedia.url, imagePublicId: storedMedia.publicId, imageStorage: storedMedia.storage }),
+          ...((desc !== undefined || description !== undefined) && { description: desc ?? description }),
+          ...(ingredients !== undefined && { ingredients }),
+          ...(tags        !== undefined && { tags }),
+          ...(parsedStock !== undefined && { stock: parsedStock }),
+          ...(active      !== undefined && { active: Boolean(active) }),
+        },
+        { returnDocument: 'after' }
+      );
+    } catch (updateErr) {
+      if (uploadedNewImage && storedMedia?.url) {
+        try { await deleteStoredImageIfUnreferenced(storedMedia); } catch {}
+      }
+      throw updateErr;
+    }
+    if (!updated) {
+      if (uploadedNewImage && storedMedia?.url) {
+        try { await deleteStoredImageIfUnreferenced(storedMedia); } catch {}
+      }
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
 
     // Only delete the old managed image AFTER replacement has been persisted & verified
     if (storedMedia !== null && previousProduct.image && previousProduct.image !== storedMedia.url) {
@@ -454,7 +482,11 @@ router.put('/:id', auth, isAdmin, async (req, res) => {
     invalidateCache('products');
     invalidateCache('categories');
     invalidateCache('seo');
-    res.json({ success: true, product: updated });
+    res.json({
+      success: true,
+      product: updated,
+      ...(storedMedia?.warning ? { imageStorageWarning: storedMedia.warning } : {}),
+    });
   } catch (err) {
     res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
