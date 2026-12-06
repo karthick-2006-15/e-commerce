@@ -1,4 +1,5 @@
 const express     = require('express');
+const mongoose    = require('mongoose');
 const orderRouter = express.Router();
 const Order          = require('../models/Order');
 const PaymentSession = require('../models/PaymentSession');
@@ -203,55 +204,69 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
       return res.status(400).json({ success: false, message: `Invalid status. Allowed: ${VALID_STATUSES.join(', ')}` });
     }
 
-    const order = await Order.findOne({ orderId: req.params.orderId });
-    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    const existing = await Order.findOne({ orderId: req.params.orderId });
+    if (!existing) return res.status(404).json({ success: false, message: 'Order not found' });
 
-    const oldStatus = order.status;
-    order.status = newStatus;
+    const oldStatus = existing.status;
 
-    // Restore stock when transitioning into cancelled
-    if (order.status === 'cancelled' && oldStatus !== 'cancelled') {
-      for (const item of order.items || []) {
-        await Product.findByIdAndUpdate(item.id, { $inc: { stock: item.qty || 1 } });
+    // Atomic single-winner cancellation: prevents concurrent double stock restoration & double refunds
+    if (newStatus === 'cancelled') {
+      const claimed = await Order.findOneAndUpdate(
+        {
+          orderId: req.params.orderId,
+          status: { $ne: 'cancelled' },
+          stockRestored: { $ne: true },
+        },
+        { $set: { status: 'cancelled', stockRestored: true } },
+        { returnDocument: 'after' }
+      );
+      if (!claimed) {
+        const latest = await Order.findOne({ orderId: req.params.orderId });
+        return res.json({ success: true, order: latest || existing, alreadyCancelled: true });
       }
+
+      for (const item of claimed.items || []) {
+        if (item.id && mongoose.Types.ObjectId.isValid(String(item.id))) {
+          await Product.findByIdAndUpdate(item.id, { $inc: { stock: item.qty || 1 } });
+        }
+      }
+
+      if (claimed.payment?.razorpay_payment_id && claimed.payment?.refund_status !== 'processed') {
+        try {
+          const rzp = getRazorpayClient();
+          const refund = await rzp.payments.refund(claimed.payment.razorpay_payment_id, {
+            amount: Math.round(claimed.total * 100),
+          });
+          claimed.payment.refund_id = refund.id;
+          claimed.payment.refund_status = 'processed';
+        } catch (err) {
+          console.error('Refund failed:', err);
+          claimed.payment.refund_status = 'failed';
+          claimed.payment.refund_error = err.message;
+        }
+        claimed.markModified('payment');
+        await claimed.save();
+      }
+
+      sendOrderStatusPush(claimed).catch(() => {});
+      sendAdminAlert({
+        type: 'orderCancelled',
+        title: `Order Cancelled #${claimed.orderId}`,
+        body: `Order #${claimed.orderId} (₹${claimed.total}) was cancelled.`,
+        url: '/admin/#orders',
+        orderIdForDedupe: claimed.orderId,
+        dedupeKey: 'cancelled',
+      }).catch(() => {});
+
+      return res.json({ success: true, order: claimed });
     }
 
-    // Process Razorpay Refund if cancelled (with duplicate-refund protection)
-    if (
-      order.status === 'cancelled' &&
-      oldStatus !== 'cancelled' &&
-      order.payment?.razorpay_payment_id &&
-      order.payment?.refund_status !== 'processed'
-    ) {
-      try {
-        const rzp = getRazorpayClient();
-        const refund = await rzp.payments.refund(order.payment.razorpay_payment_id, {
-          amount: Math.round(order.total * 100),
-        });
-        order.payment.refund_id = refund.id;
-        order.payment.refund_status = 'processed';
-      } catch (err) {
-        console.error('Refund failed:', err);
-        order.payment.refund_status = 'failed';
-        order.payment.refund_error = err.message;
-      }
+    existing.status = newStatus;
+    await existing.save();
+    if (existing.status !== oldStatus) {
+      sendOrderStatusPush(existing).catch(() => {});
     }
-
-    await order.save();
-    if (order.status !== oldStatus) {
-      sendOrderStatusPush(order).catch(() => {});
-      if (order.status === 'cancelled') {
-        sendAdminAlert({
-          type: 'orderCancelled',
-          title: `Order Cancelled #${order.orderId}`,
-          body: `Order #${order.orderId} (₹${order.total}) was cancelled.`,
-          url: '/admin/#orders',
-          orderIdForDedupe: order.orderId,
-          dedupeKey: 'cancelled',
-        }).catch(() => {});
-      }
-    }
-    res.json({ success: true, order });
+    res.json({ success: true, order: existing });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

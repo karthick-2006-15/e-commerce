@@ -1,8 +1,8 @@
-const ADMIN_CACHE = 'swamy-admin-shell-v1';
+const ADMIN_CACHE = 'swamy-admin-shell-v2';
 const ADMIN_SHELL_ASSETS = [
   '/admin/',
-  '/admin.css',
-  '/admin.js',
+  '/admin.css?v=2',
+  '/admin.js?v=2',
   '/logo.png',
   '/assets/admin-icon-192.png',
   '/assets/admin-icon-512.png',

@@ -58,6 +58,11 @@ h1,h2,h3,h4{font-family:'Playfair Display',serif}
 .admin-badge .role{font-size:0.7rem;color:var(--color-surface);opacity:0.8}
 
 /* MAIN */
+body.admin-logged-out .sidebar,
+body.admin-logged-out .topbar,
+body.admin-logged-out .admin-bottom-nav { display: none !important; }
+body.admin-logged-out .main { margin-left: 0 !important; }
+body.admin-logged-out #loginScreen { min-height: 100vh !important; }
 .main{flex:1;margin-left:240px;display:flex;flex-direction:column;min-height:100vh;background:var(--bg)}
 .topbar{background:var(--bg);border-bottom:1px solid var(--border);padding:0 1.5rem;height:60px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50}
 .topbar-left{display:flex;align-items:center;gap:1rem}

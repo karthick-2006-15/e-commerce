@@ -315,7 +315,7 @@ input, select, textarea { font-family: 'DM Sans', sans-serif; }
   transition: transform 1.2s cubic-bezier(0.65, 0, 0.35, 1);
 }
 .hero-slide {
-  position: relative; width: 25%; height: 100%;
+  position: relative; flex: 0 0 25%; width: 25%; min-width: 25%; height: 100%;
   background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center;
   overflow: hidden;
 }
@@ -752,7 +752,14 @@ input, select, textarea { font-family: 'DM Sans', sans-serif; }
   position: relative; overflow: hidden;
 }
 .shop-hero-inner { max-width: 1260px; margin: 0 auto; }
-.shop-hero h1 { font-size: 2rem; color: var(--brown); margin-bottom: 0.4rem; }
+.product-card-link {
+  display: block; width: 100%; height: 100%; position: relative; text-decoration: none; color: inherit;
+}
+.product-name-link {
+  display: block; text-decoration: none; color: inherit;
+}
+.shop-hero h1,
+.shop-hero h2.page-heading { font-size: 2rem; color: var(--brown); margin-bottom: 0.4rem; }
 .shop-hero p { color: var(--text2); font-size: 0.92rem; }
 .shop-search-wrap {
   margin-top: 1.5rem; position: relative; max-width: 500px;
@@ -1115,7 +1122,8 @@ input, select, textarea { font-family: 'DM Sans', sans-serif; }
   content: ''; position: absolute; inset: 0;
   background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(212,160,67,0.15) 0%, transparent 60%);
 }
-.about-hero h1 { font-size: clamp(2.2rem, 4vw, 3.5rem); color: var(--cream); margin-bottom: 1.2rem; position: relative; }
+.about-hero h1,
+.about-hero h2.page-heading { font-size: clamp(2.2rem, 4vw, 3.5rem); color: var(--cream); margin-bottom: 1.2rem; position: relative; }
 .about-hero p { color: rgba(253,248,240,0.78); max-width: 600px; margin: 0 auto; font-size: 1.05rem; line-height: 1.75; position: relative; }
 
 /* ============================================================
@@ -1388,6 +1396,9 @@ footer::before {
    RESPONSIVE — 900px
    ============================================================ */
 @media (max-width: 900px) {
+  .nav-links { display: none; }
+  .hamburger { display: flex; }
+  .hero-content { padding: 0 1.5rem; }
   .hero-inner { grid-template-columns: 1fr; gap: 2.5rem; }
   .hero-image-wrap { display: none; }
   .shop-layout { grid-template-columns: 1fr; }
@@ -1485,7 +1496,8 @@ footer::before {
   .order-row-thumb { width: 48px; height: 48px; }
 
   .about-hero { padding: 3rem 1.2rem; }
-  .about-hero h1 { font-size: 1.8rem; }
+  .about-hero h1,
+  .about-hero h2.page-heading { font-size: 1.8rem; }
 
   .contact-layout { padding: 1rem; gap: 1.2rem; }
   .contact-info { padding: 1.5rem; }

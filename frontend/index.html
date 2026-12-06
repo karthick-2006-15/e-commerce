@@ -21,7 +21,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;1,400;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/></noscript>
 <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<link rel="stylesheet" href="/styles.css?v=11">
+<link rel="stylesheet" href="/styles.css?v=12">
 <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" media="print" onload="this.media='all'"/>
 <script defer src="/vendor/leaflet/leaflet.js"></script>
   <script defer src="https://unpkg.com/@phosphor-icons/web"></script>
@@ -236,7 +236,7 @@
         </div>
       </div>
       <!-- Slide 2 -->
-      <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="Slide 2 of 4: Traditional Sweets" style="background-image: url('/assets/hero-sweets.webp');">
+      <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="Slide 2 of 4: Traditional Sweets" style="background-image: url('/assets/hero-brand.webp');">
         <div class="hero-overlay"></div>
         <div class="hero-content">
           <h2 class="hero-title">Traditional Sweets</h2>
@@ -409,12 +409,12 @@
     </div>
   </section>
 
-  <section class="section">
+  <section class="section" id="homeTestimonialsSection" style="display:none">
     <div class="section-inner">
       <div class="section-header">
         <div class="section-eyebrow">Testimonials</div>
         <h2 class="section-title">What Our Customers Say</h2>
-        <p class="section-sub">Thousands of happy snackers across India trust Swamy Bakery</p>
+        <p class="section-sub">Verified customer feedback on Swamy Bakery snacks</p>
       </div>
       <div class="reviews-grid" id="homeReviews"></div>
     </div>
@@ -424,8 +424,8 @@
     <div class="section-inner">
       <div class="cta-banner">
         <div class="cta-banner-tag"><i class="ph ph-sparkle"></i> Limited Time Offer</div>
-        <h2>Ready to Order? Get 10% Off Your First Order!</h2>
-        <p>Join 50,000+ happy snack lovers. Use the code below at checkout.</p>
+        <h2>Ready to Order? Get 10% Off Orders ₹499+!</h2>
+        <p>Freshly crafted in Monday Market, Neyyoor since 2000. Use the code below at checkout.</p>
         <div class="cta-code">SWAMY10</div><br>
         <button class="btn-gold" onclick="navigate('shop')">Order Now <i class="ph ph-shopping-cart"></i></button>
       </div>
@@ -451,7 +451,7 @@
       <!-- Product Info -->
       <div class="pdp-info">
         <div id="pdpBreadcrumbs" class="pdp-breadcrumbs"></div>
-        <h1 id="pdpName" class="pdp-title"></h1>
+        <h2 id="pdpName" class="pdp-title"></h2>
         <div class="pdp-meta">
           <span class="pdp-rating" id="pdpRating"></span>
           <span class="pdp-reviews" id="pdpReviewCount"></span>
@@ -462,6 +462,7 @@
           <span class="pdp-old-price" id="pdpOldPrice"></span>
           <span class="pdp-discount" id="pdpDiscount"></span>
         </div>
+        <div class="pdp-tax-note" id="pdpTaxNote" style="font-size:0.78rem;color:var(--text2);margin:-0.65rem 0 1rem">MRP (Inclusive of all taxes) · Net Weight: <strong id="pdpNetWeight">250g</strong></div>
         <p class="pdp-desc" id="pdpDesc"></p>
         
         <div class="pdp-section">
@@ -490,9 +491,13 @@
           <button class="pdp-tab" onclick="switchPdpTab('reviews')">Customer Reviews</button>
         </div>
         <div id="pdpTabIngredients" class="pdp-tab-content active">
-          <p><strong>Ingredients:</strong> Premium Gram Flour, Pure Desi Ghee, Refined Oil, Spices, Salt.</p>
-          <p><strong>Shelf Life:</strong> 30 Days from date of manufacture.</p>
-          <p><strong>Storage:</strong> Store in a cool, dry place. Keep airtight.</p>
+          <p><strong>Net Weight:</strong> <span id="pdpSpecNetWeight">250g</span> · <strong>MRP:</strong> Inclusive of all taxes</p>
+          <p><strong>Ingredients:</strong> Prepared fresh with traditional ingredients (see product details).</p>
+          <p><strong>Best Before:</strong> 30 days from date of manufacture.</p>
+          <p><strong>Manufacturing Date:</strong> Freshly prepared in small batches; exact manufacturing date &amp; batch details are printed on the package.</p>
+          <p><strong>Manufactured &amp; Packed By:</strong> Swamy Bakery, Monday Market, Neyyoor, Kanniyakumari District, Tamil Nadu 629802, India.</p>
+          <p><strong>FSSAI Registration No.:</strong> 22418083000777</p>
+          <p><strong>Storage:</strong> Store in a cool, dry place in an airtight container.</p>
         </div>
         <div id="pdpTabReviews" class="pdp-tab-content" style="display:none">
           <div class="reviews-grid" id="pdpReviewsList"></div>
@@ -533,7 +538,7 @@
     <div class="shop-hero-inner">
       <nav class="shop-breadcrumbs" id="shopBreadcrumbs" aria-label="Breadcrumb" style="display:none"></nav>
       <div class="shop-hero-eyebrow" id="shopHeroEyebrow" style="display:none"></div>
-      <h1 id="shopHeroTitle">Our Snack Shop</h1>
+      <h2 id="shopHeroTitle" class="page-heading">Our Snack Shop</h2>
       <p id="shopHeroDesc">Freshly made snacks — delivered to your doorstep</p>
       <div class="shop-search-wrap">
         <span class="shop-search-icon"><i class="ph ph-magnifying-glass"></i></span>
@@ -619,7 +624,7 @@
 <div class="page" id="page-about">
   <div class="about-hero">
     <div class="hero-eyebrow" style="margin:0 auto 1.2rem;width:fit-content;border-color:rgba(212,160,67,0.30);color:var(--orange)"><i class="ph ph-trophy"></i> 25 Years of Snacking Excellence</div>
-    <h1>Our Story</h1>
+    <h2 id="aboutHeading" class="page-heading">Our Story</h2>
     <p>From Kanyakumari to every home — every snack, every sweet carries a piece of our heart.</p>
   </div>
   <div class="section">
@@ -649,7 +654,7 @@
 <div class="page" id="page-contact">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
     <div style="max-width:1000px;margin:0 auto">
-      <h1 style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Get In Touch</h1>
+      <h2 id="contactHeading" class="page-heading" style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Get In Touch</h2>
       <p style="color:var(--text2)">We'd love to hear from you!</p>
     </div>
   </div>
@@ -731,7 +736,7 @@
 <div class="page" id="page-shipping">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
     <div style="max-width:1000px;margin:0 auto">
-      <h1 style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Shipping Policy</h1>
+      <h2 id="shippingHeading" class="page-heading" style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Shipping Policy</h2>
       <p style="color:var(--text2)">Last Updated: June 2026</p>
     </div>
   </div>
@@ -787,7 +792,7 @@
 <div class="page" id="page-privacy">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
     <div style="max-width:1000px;margin:0 auto">
-      <h1 style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Privacy Policy</h1>
+      <h2 id="privacyHeading" class="page-heading" style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Privacy Policy</h2>
       <p style="color:var(--text2)">Last Updated: June 2026</p>
     </div>
   </div>
@@ -843,7 +848,7 @@
 <div class="page" id="page-terms">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
     <div style="max-width:1000px;margin:0 auto">
-      <h1 style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Terms & Conditions</h1>
+      <h2 id="termsHeading" class="page-heading" style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Terms & Conditions</h2>
       <p style="color:var(--text2)">Last Updated: June 2026</p>
     </div>
   </div>
@@ -900,7 +905,7 @@
 <div class="page" id="page-refund">
   <div style="background:var(--cream2);padding:2.5rem 2rem;border-bottom:1px solid var(--glass-border)">
     <div style="max-width:1000px;margin:0 auto">
-      <h1 style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Return & Refund Policy</h1>
+      <h2 id="returnHeading" class="page-heading" style="font-size:2rem;color:var(--brown);margin-bottom:0.3rem">Return & Refund Policy</h2>
       <p style="color:var(--text2)">Last Updated: June 2026</p>
     </div>
   </div>
@@ -1249,6 +1254,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script defer src="/app.js?v=14"></script>
+<script defer src="/app.js?v=15"></script>
 </body>
 </html>

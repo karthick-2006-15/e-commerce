@@ -38,4 +38,10 @@ const passwordResetLimiter = makeLimiter({
   message: 'Too many password recovery attempts. Please wait 15 minutes and try again.',
 });
 
-module.exports = { globalApiLimiter, authLimiter, checkoutLimiter, passwordResetLimiter };
+const trackingLimiter = makeLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many tracking requests. Please wait a few minutes and try again.',
+});
+
+module.exports = { globalApiLimiter, authLimiter, checkoutLimiter, passwordResetLimiter, trackingLimiter };

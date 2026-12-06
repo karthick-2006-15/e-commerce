@@ -91,6 +91,9 @@ function setLoginNotice(message) {
 function showLoginScreen({ overlay = false, notice = '' } = {}) {
   const ls = document.getElementById('loginScreen');
   if (!ls) return;
+  if (!overlay) {
+    document.body.classList.add('admin-logged-out');
+  }
   setLoginNotice(notice);
   if (overlay) {
     ls.style.position = 'fixed';
@@ -208,6 +211,7 @@ async function adminLogin() {
 
       if (_reauthPreservingWork) {
         _reauthPreservingWork = false;
+        document.body.classList.remove('admin-logged-out');
         document.getElementById('loginScreen').style.display = 'none';
         const bnav = document.getElementById('adminBottomNav');
         if (bnav) bnav.classList.add('logged-in');
@@ -233,6 +237,7 @@ async function adminLogin() {
 let _currentAdminPanel = 'dashboard';
 
 function showDashboard() {
+  document.body.classList.remove('admin-logged-out');
   document.getElementById('loginScreen').style.display  = 'none';
   const bnav = document.getElementById('adminBottomNav');
   if (bnav) bnav.classList.add('logged-in');

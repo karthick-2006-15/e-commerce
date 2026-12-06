@@ -392,6 +392,8 @@ function updateSeoForPage(page, product = null) {
   let desc = PAGE_SEO[page]?.desc || PAGE_SEO.home.desc;
   let canonical = origin + (PAGE_SEO[page]?.path || '/');
 
+  const legacyProdLd = document.getElementById('schema-product');
+  if (legacyProdLd) legacyProdLd.remove();
   const existingCatLd = document.getElementById('dynamicCategorySchema');
   if (existingCatLd) existingCatLd.remove();
 
@@ -400,7 +402,7 @@ function updateSeoForPage(page, product = null) {
     const unit250 = getPriceByWeight(product.pricePerKg || product.price || 0, 250);
     const pSlug = getProductSlug(product);
     const ogImg = product.image
-      ? (product.image.startsWith('http') ? product.image : `${origin}${product.image.startsWith('/') ? '' : '/'}${product.image}`)
+      ? (resolveMediaUrl(product.image).startsWith('http') ? resolveMediaUrl(product.image) : `${origin}${product.image.startsWith('/') ? '' : '/'}${product.image}`)
       : `${origin}/logo.png`;
     title = product.seoTitle || `${product.name} Online | Swamy Bakery`;
     desc = (product.seoDescription || product.description || product.desc || `Order fresh ${product.name} online from Swamy Bakery in Monday Market, Neyyoor, Kanyakumari.`).slice(0, 160);
@@ -431,14 +433,16 @@ function updateSeoForPage(page, product = null) {
         price: unit250,
         availability: Number(product.stock ?? 0) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
         itemCondition: 'https://schema.org/NewCondition',
+        seller: { '@type': 'Organization', name: 'Swamy Bakery' },
         url: canonical,
       },
     };
-    if (Number(product.reviews || 0) > 0 && Number(product.rating || 0) > 0) {
+    // Only include AggregateRating when genuine verified review records exist
+    if (Array.isArray(product.verifiedReviews) && product.verifiedReviews.length > 0 && Number(product.rating || 0) > 0) {
       schema.aggregateRating = {
         '@type': 'AggregateRating',
         ratingValue: Number(product.rating),
-        reviewCount: Number(product.reviews),
+        reviewCount: product.verifiedReviews.length,
       };
     }
     const scriptEl = existingProdLd || document.createElement('script');
@@ -681,9 +685,11 @@ async function initHome() {
   renderProductSkeletons('specialOffersProducts', 2);
   renderProductSkeletons('newArrivalsProducts', 2);
 
+  const testSec = document.getElementById('homeTestimonialsSection');
   const revEl = document.getElementById('homeReviews');
   if (revEl) {
     if (REVIEWS.length > 0) {
+      if (testSec) testSec.style.display = '';
       revEl.innerHTML = REVIEWS.map(r =>
         `<div class="review-card">
           <div class="review-stars">${r.stars}</div>
@@ -694,7 +700,8 @@ async function initHome() {
           </div>
         </div>`).join('');
     } else {
-      revEl.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 2rem; color: var(--text2); background: var(--white); border-radius: var(--r-lg);">Customer reviews will be updated soon!</div>`;
+      if (testSec) testSec.style.display = 'none';
+      revEl.innerHTML = '';
     }
   }
 
@@ -863,6 +870,8 @@ function addToCartWithWeight(pid, qty = 1, triggerEl = null) {
 
 function productCard(p) {
   const pid = String(getProductId(p));
+  const pSlug = getProductSlug(p);
+  const pHref = `/product/${encodeURIComponent(pSlug)}`;
   const wishlisted = wishlist.includes(pid);
   const pricePerKg = getProductPricePerKg(p);
   const selectedGrams = getSelectedProductWeight(pid);
@@ -871,7 +880,7 @@ function productCard(p) {
   const off = displayOldPrice > displayPrice ? Math.round((1 - displayPrice / displayOldPrice) * 100) : 0;
   const savings = off > 0 ? Math.round(displayOldPrice - displayPrice) : 0;
 
-  const hasReviews = Number(p.reviews || 0) > 0 && Number(p.rating || 0) > 0;
+  const hasReviews = Array.isArray(p.verifiedReviews) && p.verifiedReviews.length > 0 && Number(p.rating || 0) > 0;
   const ratingVal = hasReviews ? Number(p.rating).toFixed(1) : null;
   const stars = hasReviews ? ('★'.repeat(Math.floor(p.rating)) + (p.rating % 1 >= 0.5 ? '½' : '')) : '';
 
@@ -884,12 +893,14 @@ function productCard(p) {
 
   return `
   <div class="product-card" data-product-id="${pid}" data-selected-grams="${selectedGrams}">
-    <div class="product-card-img" onclick="openProduct('${pid}')">
-      ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
-      ${p.image
-        ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
-        : renderProductFallbackHtml('Freshly Made · Photo Soon', false)}
-      <div class="product-card-img-overlay"></div>
+    <div class="product-card-img">
+      <a href="${pHref}" class="product-card-link" aria-label="View ${safeSanitize(p.name)}" onclick="openProduct('${pid}');return false;">
+        ${topBadge ? `<div class="product-badge">${topBadge}</div>` : ''}
+        ${p.image
+          ? `<img src="${resolveMediaUrl(p.image)}" alt="${productImgAlt(p)}" width="400" height="400" loading="lazy" onerror="handleImgFallback(this)" style="object-fit:cover;width:100%;height:100%;"/>`
+          : renderProductFallbackHtml('Freshly Made · Photo Soon', false)}
+        <div class="product-card-img-overlay"></div>
+      </a>
       <button type="button" class="wishlist-btn ${wishlisted ? 'active' : ''}" aria-label="Toggle Wishlist" onclick="toggleWishlist(event,'${pid}')">
         <svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg>
       </button>
@@ -897,14 +908,14 @@ function productCard(p) {
     <div class="product-card-body">
       <div class="product-rating">
         ${hasReviews
-          ? `<span class="stars">${stars}</span><span class="rating-count">${ratingVal} (${p.reviews})</span>`
-          : `<span class="product-new-badge"><i class="ph ph-sparkle"></i> New Product</span>`}
+          ? `<span class="stars">${stars}</span><span class="rating-count">${ratingVal} (${p.verifiedReviews.length})</span>`
+          : `<span class="product-new-badge"><i class="ph ph-sparkle"></i> Freshly Made</span>`}
       </div>
       <div class="product-top-meta">
         <span class="product-category">${safeSanitize(p.category || 'Snacks')}</span>
         <span class="product-stock-tag ${stockClass}">${stockLabel}</span>
       </div>
-      <div class="product-name" onclick="openProduct('${pid}')">${safeSanitize(p.name)}</div>
+      <a href="${pHref}" class="product-name product-name-link" onclick="openProduct('${pid}');return false;">${safeSanitize(p.name)}</a>
       <div class="weight-selector" role="group" aria-label="Select weight for ${safeSanitize(p.name)}">
         ${WEIGHT_OPTIONS.map(w => {
           const isSel = w.grams === selectedGrams;
@@ -1234,13 +1245,13 @@ async function openProduct(pid, opts = {}) {
   // Info
   document.getElementById('pdpName').textContent = p.name;
 
-  const hasReviews = Number(p.reviews || 0) > 0 && Number(p.rating || 0) > 0;
+  const hasReviews = Array.isArray(p.verifiedReviews) && p.verifiedReviews.length > 0 && Number(p.rating || 0) > 0;
   if (hasReviews) {
     const ratingVal = Number(p.rating).toFixed(1);
     document.getElementById('pdpRating').innerHTML = '<span style="color:var(--color-accent)">' + '★'.repeat(Math.floor(p.rating)) + (p.rating % 1 >= 0.5 ? '½' : '') + '</span> ' + ratingVal;
-    document.getElementById('pdpReviewCount').textContent = `(${p.reviews} Review${p.reviews === 1 ? '' : 's'})`;
+    document.getElementById('pdpReviewCount').textContent = `(${p.verifiedReviews.length} Review${p.verifiedReviews.length === 1 ? '' : 's'})`;
   } else {
-    document.getElementById('pdpRating').innerHTML = '<span class="product-new-badge"><i class="ph ph-sparkle"></i> New Product</span>';
+    document.getElementById('pdpRating').innerHTML = '<span class="product-new-badge"><i class="ph ph-sparkle"></i> Freshly Made</span>';
     document.getElementById('pdpReviewCount').textContent = 'No reviews yet';
   }
 
@@ -1268,14 +1279,21 @@ async function openProduct(pid, opts = {}) {
     stockBadge.textContent = outOfStock ? 'Out of Stock' : (p.stock !== undefined && p.stock <= 10 ? `Only ${p.stock} left` : 'In Stock');
   }
 
-  // Ingredients & Allergen Info from MongoDB
+  // Ingredients, FSSAI & Legal Metrology Info from MongoDB
   const ingTab = document.getElementById('pdpTabIngredients');
   if (ingTab) {
     const ingText = p.ingredients ? safeSanitize(p.ingredients) : 'Prepared fresh with traditional ingredients (contact store for specific batch details).';
+    const wLabel = currentDetailWeight >= 1000 ? (currentDetailWeight / 1000) + 'kg' : currentDetailWeight + 'g';
     ingTab.innerHTML = `
+      <p><strong>Product Name:</strong> ${safeSanitize(p.name)}</p>
+      <p><strong>Net Weight:</strong> <span id="pdpSpecNetWeight">${wLabel}</span> &middot; <strong>Price:</strong> MRP (Inclusive of all taxes)</p>
       <p><strong>Ingredients:</strong> ${ingText}</p>
+      <p><strong>Best Before:</strong> 30 days from date of manufacture.</p>
+      <p><strong>Manufacturing Date:</strong> Freshly prepared in small batches; exact date of manufacture and batch number are printed on the package.</p>
+      <p><strong>Manufactured &amp; Packed By:</strong> Swamy Bakery, Monday Market, Neyyoor, Kanniyakumari District, Tamil Nadu 629802, India.</p>
+      <p><strong>FSSAI Registration No.:</strong> 22418083000777</p>
       <p><strong>Allergen Info:</strong> Prepared in a kitchen that handles nuts, dairy (ghee/milk), and wheat/gram flour.</p>
-      <p><strong>Storage:</strong> Store in a cool, dry, airtight container.</p>`;
+      <p><strong>Storage:</strong> Store in a cool, dry place in an airtight container.</p>`;
   }
 
   // Actions (main + sticky mobile bar)
@@ -1294,24 +1312,24 @@ async function openProduct(pid, opts = {}) {
   });
   
   const wishBtn = document.getElementById('pdpWishBtn');
-  wishBtn.innerHTML = wishlist.includes(String(pid)) ? '<i class="ph-fill ph-heart" style="color:var(--orange)"></i>' : '<i class="ph ph-heart"></i>';
-  wishBtn.onclick = (e) => toggleWishlist(e, String(pid));
+  wishBtn.innerHTML = wishlist.includes(resolvedId) ? '<i class="ph-fill ph-heart" style="color:var(--orange)"></i>' : '<i class="ph ph-heart"></i>';
+  wishBtn.onclick = (e) => toggleWishlist(e, resolvedId);
 
-  // Reviews Tab
+  // Reviews Tab & Single Canonical Product JSON-LD
   updateSeoForPage('product', p);
   const reviewsList = document.getElementById('pdpReviewsList');
   if (hasReviews && REVIEWS && REVIEWS.length) {
     reviewsList.innerHTML = `<div class="review-card" style="margin-bottom:1rem">
       <div class="review-stars" style="color:var(--color-accent);margin-bottom:0.4rem">${'★'.repeat(Math.round(p.rating || 5))}</div>
-      <p class="review-text" style="font-size:0.9rem;margin-bottom:0.4rem">Rated ${Number(p.rating).toFixed(1)}/5 across ${p.reviews} verified customer order${p.reviews === 1 ? '' : 's'}.</p>
+      <p class="review-text" style="font-size:0.9rem;margin-bottom:0.4rem">Rated ${Number(p.rating).toFixed(1)}/5 across ${p.verifiedReviews.length} verified customer order${p.verifiedReviews.length === 1 ? '' : 's'}.</p>
     </div>`;
   } else {
     reviewsList.innerHTML = '<div style="padding:1rem;background:var(--color-surface);border-radius:var(--r);color:var(--text2);font-size:0.9rem">No customer reviews yet for this product. Be the first to review after your order!</div>';
   }
 
-  // Frequently Bought Together (complementary items from other categories)
+  // Frequently Bought Together (complementary items from other categories — exclude current product by resolvedId & slug)
   const fbtSec = document.getElementById('pdpFbtSection');
-  const fbt = allProducts.filter(x => String(x._id || x.id) !== String(pid) && x.category !== p.category).slice(0, 4);
+  const fbt = allProducts.filter(x => String(x._id || x.id) !== resolvedId && getProductSlug(x) !== resolvedSlug && x.category !== p.category).slice(0, 4);
   if (fbtSec) {
     if (fbt.length) {
       fbtSec.style.display = 'block';
@@ -1321,12 +1339,9 @@ async function openProduct(pid, opts = {}) {
     }
   }
 
-  // Related Products
-  const related = allProducts.filter(x => x.category === p.category && String(x._id||x.id) !== String(pid)).slice(0, 4);
+  // Related Products (strictly exclude current product by resolvedId & slug)
+  const related = allProducts.filter(x => String(x._id || x.id) !== resolvedId && getProductSlug(x) !== resolvedSlug && x.category === p.category).slice(0, 4);
   renderProductGrid('pdpRelatedProducts', related);
-  
-  // Inject SEO JSON-LD
-  injectProductSchema(p);
 }
 
 function updatePdpQty(delta) {
@@ -1356,12 +1371,16 @@ function renderPdpPricing() {
   if(!currentProduct) return;
   const pricePerKg = getProductPricePerKg(currentProduct);
   const newPrice = getPriceByWeight(pricePerKg, currentDetailWeight);
+  const wLabel = currentDetailWeight >= 1000 ? (currentDetailWeight / 1000) + 'kg' : currentDetailWeight + 'g';
   document.getElementById('pdpPrice').textContent = `₹${newPrice}`;
+  const netWeightEl = document.getElementById('pdpNetWeight');
+  if (netWeightEl) netWeightEl.textContent = wLabel;
+  const specWeightEl = document.getElementById('pdpSpecNetWeight');
+  if (specWeightEl) specWeightEl.textContent = wLabel;
   const stickyPriceEl = document.getElementById('pdpStickyPrice');
   if (stickyPriceEl) stickyPriceEl.textContent = `₹${newPrice * currentQty}`;
   const stickyMetaEl = document.getElementById('pdpStickyMeta');
   if (stickyMetaEl) {
-    const wLabel = currentDetailWeight >= 1000 ? (currentDetailWeight / 1000) + 'kg' : currentDetailWeight + 'g';
     stickyMetaEl.textContent = `${wLabel} × ${currentQty} · Total`;
   }
   
@@ -1388,35 +1407,6 @@ function switchPdpTab(tab) {
     document.querySelectorAll('.pdp-tab')[1].classList.add('active');
     document.getElementById('pdpTabReviews').style.display = 'block';
   }
-}
-
-// SEO JSON-LD Injection
-function injectProductSchema(p) {
-  let script = document.getElementById('schema-product');
-  if(!script) {
-    script = document.createElement('script');
-    script.type = 'application/ld+json';
-    script.id = 'schema-product';
-    document.head.appendChild(script);
-  }
-  const price = getProductPricePerKg(p);
-  const schema = {
-    "@context": "https://schema.org/",
-    "@type": "Product",
-    "name": p.name,
-    "image": p.image ? (resolveMediaUrl(p.image).startsWith('http') ? resolveMediaUrl(p.image) : window.location.origin + (p.image.startsWith('/') ? '' : '/') + p.image) : window.location.origin + "/logo.png",
-    "description": p.description || "Freshly made snacks",
-    "brand": { "@type": "Brand", "name": "Swamy Bakery" },
-    "offers": {
-      "@type": "Offer",
-      "url": window.location.href,
-      "priceCurrency": "INR",
-      "price": price,
-      "availability": "https://schema.org/InStock"
-    }
-  };
-  script.textContent = JSON.stringify(schema);
-  document.title = `${p.name} | Swamy Bakery`;
 }
 
 // ============================================================

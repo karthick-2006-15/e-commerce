@@ -4,6 +4,7 @@ const orderSchema = new mongoose.Schema({
   orderId:           { type: String, required: true, unique: true },
   idempotencyKey:    { type: String, unique: true, sparse: true },
   stockDeducted:     { type: Boolean, default: false },
+  stockRestored:     { type: Boolean, default: false },
   userId:            { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, // 👈 links to customer
   guestInfo:         { type: Object }, // 👈 stores email, phone, name if no userId
   items:             { type: Array,  required: true },

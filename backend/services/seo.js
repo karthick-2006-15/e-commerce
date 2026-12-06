@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const Category = require('../models/Category');
 const Product = require('../models/Product');
 const { getCache, setCache } = require('../utils/cache');
+const { FREE_DELIVERY_THRESHOLD, DELIVERY_CHARGE } = require('../utils/pricing');
 
 const SITE_ORIGIN = 'https://swamybakery.in';
 const INDEX_HTML_PATH = path.join(__dirname, '../../frontend/index.html');
@@ -141,7 +142,7 @@ const GUIDES = [
     description: 'Learn about Mundhiri Kothu, the beloved festive sweet snack of Kanyakumari made with green gram, coconut, and jaggery.',
     publishedAt: '2026-12-03',
     updatedAt: '2026-12-06',
-    image: '/assets/hero-sweets.webp',
+    image: '/assets/hero-brand.webp',
     categoryLink: '/category/kumari-special',
     categoryLabel: 'Browse Kanyakumari Special Snacks',
     sections: [
@@ -266,6 +267,23 @@ function compute250gPrice(product) {
 
 function buildProductSlug(product) {
   return (product && product.slug) ? product.slug : Product.slugify(product?.name || '');
+}
+
+function promoteSsrH1(html, targetId, headingText = null) {
+  // Demote homepage hero <h1> to <h2> so every SSR route has EXACTLY ONE semantic <h1>
+  let out = html.replace(
+    /<h1(\s+class="hero-title"[^>]*)>([\s\S]*?)<\/h1>/i,
+    '<h2$1>$2</h2>'
+  );
+  if (targetId) {
+    const escapedId = String(targetId).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+    const re = new RegExp(`<h2([^>]*\\bid="${escapedId}"[^>]*)>([\\s\\S]*?)<\\/h2>`, 'i');
+    out = out.replace(re, (_, attrs, inner) => {
+      const text = headingText !== null ? escapeHtmlAttr(headingText) : inner;
+      return `<h1${attrs}>${text}</h1>`;
+    });
+  }
+  return out;
 }
 
 function injectHeadMetadata(html, {
@@ -637,6 +655,7 @@ function registerSeoRoutes(app) {
         const slug = buildProductSlug(p);
         const link = `${SITE_ORIGIN}/product/${slug}`;
         const price250 = compute250gPrice(p);
+        const shippingPrice = price250 >= FREE_DELIVERY_THRESHOLD ? '0.00' : `${Number(DELIVERY_CHARGE).toFixed(2)}`;
         const availability = Number(p.stock ?? 0) > 0 ? 'in_stock' : 'out_of_stock';
         const desc = p.seoDescription || p.description || `Fresh ${p.name} (250g pack) from Swamy Bakery, Monday Market, Neyyoor, Kanyakumari.`;
         const imgUrl = toAbsoluteUrl(p.image);
@@ -657,6 +676,7 @@ function registerSeoRoutes(app) {
       <g:shipping>
         <g:country>IN</g:country>
         <g:service>Standard Courier</g:service>
+        <g:price>${shippingPrice} INR</g:price>
       </g:shipping>
     </item>`;
       }).join('\n');
@@ -786,16 +806,17 @@ ${itemsXml}
         },
       };
 
-      // Only include AggregateRating if genuine reviews (> 0) exist
-      if (Number(product.reviews || 0) > 0 && Number(product.rating || 0) > 0) {
+      // Only include AggregateRating when genuine verified review records exist
+      if (Array.isArray(product.verifiedReviews) && product.verifiedReviews.length > 0 && Number(product.rating || 0) > 0) {
         productSchema.aggregateRating = {
           '@type': 'AggregateRating',
           ratingValue: Number(product.rating),
-          reviewCount: Number(product.reviews),
+          reviewCount: product.verifiedReviews.length,
         };
       }
 
       let html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+      html = promoteSsrH1(html, 'pdpName', product.name);
       html = injectHeadMetadata(html, {
         title,
         description: desc,
@@ -926,6 +947,7 @@ ${itemsXml}
       };
 
       let html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+      html = promoteSsrH1(html, 'shopHeroTitle', heading);
       html = injectHeadMetadata(html, {
         title,
         description: desc,
@@ -980,6 +1002,15 @@ ${itemsXml}
   });
 
   // ── PUBLIC STATIC & INFO PAGES (SSR Metadata + Canonicals) ─
+  const STATIC_H1_IDS = {
+    '/shop': 'shopHeroTitle',
+    '/about': 'aboutHeading',
+    '/contact': 'contactHeading',
+    '/shipping-policy': 'shippingHeading',
+    '/privacy-policy': 'privacyHeading',
+    '/terms': 'termsHeading',
+    '/return-policy': 'returnHeading',
+  };
   for (const [routePath, meta] of Object.entries(STATIC_PAGE_SEO)) {
     if (routePath === '/') continue; // index.html already has homepage SEO
     app.get(routePath, (req, res) => {
@@ -994,6 +1025,9 @@ ${itemsXml}
         } : null;
 
         let html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+        if (STATIC_H1_IDS[routePath]) {
+          html = promoteSsrH1(html, STATIC_H1_IDS[routePath]);
+        }
         html = injectHeadMetadata(html, {
           title: meta.title,
           description: meta.description,

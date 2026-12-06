@@ -5,6 +5,8 @@ const crypto  = require('crypto');
 const Order   = require('../models/Order');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
+const { trackingLimiter } = require('../middleware/rateLimiters');
+const AWB_RE = /^[A-Za-z0-9_-]{4,40}$/;
 const {
   SHIPROCKET_BASE,
   getSRToken,
@@ -156,18 +158,22 @@ router.post('/create-order', auth, isAdmin, requireDb, async (req, res) => {
 });
 
 // ── GET /api/shiprocket/track/:awb ───────────────────────────
-router.get('/track/:awb', async (req, res) => {
-  const { awb } = req.params;
+router.get('/track/:awb', trackingLimiter, async (req, res) => {
+  const cleanAwb = String(req.params.awb || '').trim();
+  if (!AWB_RE.test(cleanAwb)) {
+    return res.status(400).json({ success: false, message: 'Invalid AWB tracking number format' });
+  }
 
   try {
     const token = await getSRToken();
-    const r = await axios.get(`${SHIPROCKET_BASE}/courier/track/awb/${awb}`, {
+    const r = await axios.get(`${SHIPROCKET_BASE}/courier/track/awb/${encodeURIComponent(cleanAwb)}`, {
       headers: { Authorization: `Bearer ${token}` },
+      timeout: 8000,
     });
     const t = r.data?.tracking_data;
     res.json({
       success:       true,
-      awb,
+      awb:           cleanAwb,
       currentStatus: t?.shipment_track?.[0]?.current_status || 'Unknown',
       estimatedDate: t?.shipment_track?.[0]?.etd            || null,
       history:       t?.shipment_track_activities            || [],
