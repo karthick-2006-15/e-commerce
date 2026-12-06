@@ -6,6 +6,7 @@ const Counter = require('../models/Counter');
 const { syncOrderToShiprocket } = require('./shiprocket');
 const { sendOrderStatusPush } = require('./push');
 const { sendAdminAlert } = require('./adminPush');
+const { dispatchOrderEmailAsync } = require('./emailService');
 const { logSecurityEvent } = require('./securityLogger');
 
 /**
@@ -137,6 +138,7 @@ async function finalizePaidSession({
         console.error('Shiprocket sync failed for updated pending order:', srErr.message);
       }
       sendOrderStatusPush(finalOrd).catch(() => {});
+      dispatchOrderEmailAsync(finalOrd, 'confirmed');
       return { order: finalOrd, alreadyConfirmed: false };
     }
 
@@ -402,8 +404,9 @@ async function finalizePaidSession({
     console.error('Shiprocket post-payment sync failed (paid order preserved):', srErr.message);
   }
 
-  // 8. Trigger deduplicated customer & admin confirmation push notifications ONLY after confirmed order persistence
+  // 8. Trigger deduplicated customer & admin confirmation notifications ONLY after confirmed order persistence
   sendOrderStatusPush(finalOrder).catch(() => {});
+  dispatchOrderEmailAsync(finalOrder, 'confirmed');
   const custName = `${finalOrder.address?.firstName || finalOrder.guestInfo?.name || 'Customer'} ${finalOrder.address?.lastName || ''}`.trim();
   const itemSummary = (finalOrder.items || []).map(i => `${i.name} (${i.weight || '250g'} ×${i.qty})`).join(', ');
   sendAdminAlert({

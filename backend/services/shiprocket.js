@@ -1,5 +1,7 @@
 const axios = require('axios');
 const Order = require('../models/Order');
+const { sendOrderStatusPush } = require('./push');
+const { dispatchOrderEmailAsync } = require('./emailService');
 const { getCache, setCache } = require('../utils/cache');
 
 const SHIPROCKET_BASE = 'https://apiv2.shiprocket.in/v1/external';
@@ -316,6 +318,8 @@ async function refreshOrderShipmentStatus(orderId) {
     throw err;
   }
 
+  const oldStatus = order.status;
+
   const token = await getSRToken();
   if (order.awbCode) {
     const r = await axios.get(`${SHIPROCKET_BASE}/courier/track/awb/${order.awbCode}`, {
@@ -348,6 +352,10 @@ async function refreshOrderShipmentStatus(orderId) {
 
   order.shiprocketLastSyncAt = new Date();
   await order.save();
+  if (order.status !== oldStatus) {
+    sendOrderStatusPush(order).catch(() => {});
+    dispatchOrderEmailAsync(order);
+  }
   return order;
 }
 

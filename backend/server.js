@@ -331,6 +331,16 @@ if (require.main === module) {
       }
       const { startReconciliationWorker } = require('./services/reconciliation');
       startReconciliationWorker();
+      const { verifySmtpConnection } = require('./services/emailService');
+      verifySmtpConnection().then((smtpStatus) => {
+        if (smtpStatus.ok) {
+          console.log(`📧 SMTP email service verified (${smtpStatus.host}:${smtpStatus.port}, secure=${smtpStatus.secure})`);
+        } else if (!smtpStatus.configured) {
+          console.warn('⚠️ SMTP email service is not configured (set SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASSWORD, EMAIL_FROM)');
+        } else {
+          console.warn(`⚠️ SMTP email service temporarily unavailable (${smtpStatus.errorCode}): ${smtpStatus.error}`);
+        }
+      }).catch(() => {});
     });
   })();
 }

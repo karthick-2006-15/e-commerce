@@ -9,11 +9,12 @@ const requireDb = require('../middleware/dbReady');
 const { finalizePaidSession } = require('../services/orderFinalizer');
 const { sendOrderStatusPush } = require('../services/push');
 const { sendAdminAlert } = require('../services/adminPush');
+const { dispatchOrderEmailAsync } = require('../services/emailService');
 const { verifyPaymentSignature, getRazorpayClient } = require('../services/razorpay');
 const { logSecurityEvent } = require('../services/securityLogger');
 const { getRequestId, classifyCheckoutError, logCheckoutEvent } = require('../utils/checkoutLogger');
 
-const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_delivery', 'delivered', 'cancelled'];
+const VALID_STATUSES = ['pending', 'confirmed', 'preparing', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'];
 
 const cleanPhone = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
 
@@ -249,6 +250,7 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
       }
 
       sendOrderStatusPush(claimed).catch(() => {});
+      dispatchOrderEmailAsync(claimed, 'cancelled');
       sendAdminAlert({
         type: 'orderCancelled',
         title: `Order Cancelled #${claimed.orderId}`,
@@ -265,6 +267,7 @@ orderRouter.put('/:orderId', auth, isAdmin, async (req, res) => {
     await existing.save();
     if (existing.status !== oldStatus) {
       sendOrderStatusPush(existing).catch(() => {});
+      dispatchOrderEmailAsync(existing);
     }
     res.json({ success: true, order: existing });
   } catch (err) {

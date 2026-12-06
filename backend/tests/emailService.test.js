@@ -1,0 +1,890 @@
+const { describe, it, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const net = require('node:net');
+const http = require('node:http');
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+
+process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-smtp-jwt-secret-key';
+process.env.SHIPROCKET_WEBHOOK_TOKEN = 'sr-email-test-token';
+process.env.RAZORPAY_MODE = 'test';
+
+const emailService = require('../services/emailService');
+const emailCompat = require('../services/email');
+const User = require('../models/User');
+const Order = require('../models/Order');
+const PaymentSession = require('../models/PaymentSession');
+const Product = require('../models/Product');
+const Coupon = require('../models/Coupon');
+const Counter = require('../models/Counter');
+const { finalizePaidSession } = require('../services/orderFinalizer');
+const { setRazorpayClientForTest } = require('../services/razorpay');
+const userRouter = require('../routes/users');
+const orderRouter = require('../routes/orders');
+const shiprocketRouter = require('../routes/shiprocket');
+
+// ── Minimal RFC 5321 Loopback Mock SMTP Server (127.0.0.1 only) ──
+function createMockSmtpServer({ rejectAuth = false, stallOnConnect = false } = {}) {
+  const received = [];
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    if (stallOnConnect) {
+      // Intentionally send nothing to simulate SMTP timeout
+      return;
+    }
+    let mode = 'COMMAND';
+    let buffer = '';
+    let currentMsg = { mailFrom: '', rcptTo: [], rawData: '' };
+    let authStep = null;
+
+    socket.write('220 mock.swamybakery.local ESMTP Ready\r\n');
+
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      if (mode === 'DATA') {
+        const endIdx = buffer.indexOf('\r\n.\r\n');
+        if (endIdx !== -1) {
+          currentMsg.rawData += buffer.slice(0, endIdx);
+          buffer = buffer.slice(endIdx + 5);
+          received.push({ ...currentMsg });
+          currentMsg = { mailFrom: '', rcptTo: [], rawData: '' };
+          mode = 'COMMAND';
+          socket.write('250 2.0.0 OK queued\r\n');
+        } else {
+          return;
+        }
+      }
+
+      while (mode === 'COMMAND' && buffer.includes('\r\n')) {
+        const idx = buffer.indexOf('\r\n');
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const upper = line.toUpperCase();
+
+        if (authStep === 'USER') {
+          authStep = 'PASS';
+          socket.write('334 UGFzc3dvcmQ6\r\n');
+          continue;
+        }
+        if (authStep === 'PASS') {
+          authStep = null;
+          if (rejectAuth) {
+            socket.write(`535 5.7.8 Username and Password not accepted (${line})\r\n`);
+          } else {
+            socket.write('235 2.7.0 Authentication succeeded\r\n');
+          }
+          continue;
+        }
+
+        if (upper.startsWith('EHLO') || upper.startsWith('HELO')) {
+          socket.write('250-mock.swamybakery.local\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n');
+        } else if (upper.startsWith('AUTH PLAIN')) {
+          if (rejectAuth) {
+            socket.write(`535 5.7.8 Username and Password not accepted (${line})\r\n`);
+          } else {
+            socket.write('235 2.7.0 Authentication succeeded\r\n');
+          }
+        } else if (upper.startsWith('AUTH LOGIN')) {
+          authStep = 'USER';
+          socket.write('334 VXNlcm5hbWU6\r\n');
+        } else if (upper.startsWith('MAIL FROM:')) {
+          currentMsg.mailFrom = line.slice(10).trim();
+          socket.write('250 2.1.0 OK\r\n');
+        } else if (upper.startsWith('RCPT TO:')) {
+          currentMsg.rcptTo.push(line.slice(8).trim());
+          socket.write('250 2.1.5 OK\r\n');
+        } else if (upper === 'DATA') {
+          mode = 'DATA';
+          socket.write('354 Start mail input; end with <CRLF>.<CRLF>\r\n');
+          if (buffer.includes('\r\n.\r\n')) {
+            const endIdx = buffer.indexOf('\r\n.\r\n');
+            currentMsg.rawData += buffer.slice(0, endIdx);
+            buffer = buffer.slice(endIdx + 5);
+            received.push({ ...currentMsg });
+            currentMsg = { mailFrom: '', rcptTo: [], rawData: '' };
+            mode = 'COMMAND';
+            socket.write('250 2.0.0 OK queued\r\n');
+          }
+        } else if (upper === 'QUIT') {
+          socket.write('221 2.0.0 Bye\r\n');
+          socket.end();
+        } else if (upper === 'NOOP' || upper === 'RSET') {
+          socket.write('250 2.0.0 OK\r\n');
+        } else {
+          socket.write('250 OK\r\n');
+        }
+      }
+    });
+  });
+
+  return {
+    server,
+    received,
+    start: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    stop: () => new Promise((resolve) => {
+      for (const s of sockets) {
+        try { s.destroy(); } catch {}
+      }
+      sockets.clear();
+      server.close(resolve);
+    }),
+  };
+}
+
+function httpReq(server, method, path, body = null, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const { port } = server.address();
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const reqHeaders = { ...headers };
+    if (payload !== null) {
+      reqHeaders['Content-Type'] = 'application/json';
+      reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request({ hostname: '127.0.0.1', port, path, method, headers: reqHeaders }, (res) => {
+      let raw = '';
+      res.on('data', (c) => { raw += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(raw); } catch {}
+        resolve({ status: res.statusCode, body: json, text: raw });
+      });
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+function flushAsync(ms = 40) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+describe('Production SMTP Email Service (Nodemailer, OTP Reset, Order Notifications & Resilience)', () => {
+  const savedEnv = {};
+  const SMTP_ENV_KEYS = [
+    'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD',
+    'EMAIL_FROM', 'SMTP_CONNECTION_TIMEOUT_MS', 'SMTP_GREETING_TIMEOUT_MS',
+    'SMTP_SOCKET_TIMEOUT_MS', 'ALLOW_LIVE_SMTP_IN_TEST',
+  ];
+
+  // In-memory stores (zero MongoDB Atlas reads or writes!)
+  const memUsers = new Map();
+  const memOrders = new Map();
+  const memSessions = new Map();
+  const memProducts = new Map();
+  let memOrderSeq = 500;
+
+  const originals = {};
+  let readyStateDescriptor;
+  let testServer;
+
+  function makeLeanWrap(doc) {
+    if (!doc) {
+      const p = Promise.resolve(null);
+      p.lean = async () => null;
+      return p;
+    }
+    const p = Promise.resolve(doc);
+    p.lean = async () => ({ ...doc });
+    return p;
+  }
+
+  function makeUserInstance(data) {
+    const doc = {
+      _id: data._id || new mongoose.Types.ObjectId(),
+      name: data.name,
+      email: data.email.toLowerCase(),
+      phone: data.phone || '',
+      password: data.password,
+      role: data.role || 'user',
+      tokenVersion: data.tokenVersion || 0,
+      mustChangePassword: Boolean(data.mustChangePassword),
+      passwordReset: data.passwordReset || {
+        otpHash: null, otpExpiresAt: null, otpAttempts: 0, otpSentAt: null,
+        resetTokenHash: null, resetTokenExpiresAt: null,
+      },
+      async save() {
+        memUsers.set(this.email, this);
+        return this;
+      },
+    };
+    memUsers.set(doc.email, doc);
+    return doc;
+  }
+
+  function makeOrderInstance(data) {
+    const doc = {
+      _id: data._id || new mongoose.Types.ObjectId(),
+      notifiedStatuses: [],
+      stockRestored: false,
+      ...data,
+      markModified() {},
+      async save() {
+        memOrders.set(this.orderId, this);
+        return this;
+      },
+    };
+    memOrders.set(doc.orderId, doc);
+    return doc;
+  }
+
+  before(async () => {
+    for (const k of SMTP_ENV_KEYS) savedEnv[k] = process.env[k];
+
+    // Mock mongoose.connection.readyState === 1 without connecting to Atlas
+    readyStateDescriptor = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', {
+      configurable: true,
+      get: () => 1,
+    });
+
+    // Save originals
+    originals.User = { findOne: User.findOne, findById: User.findById, create: User.create };
+    originals.Order = {
+      findOne: Order.findOne,
+      findById: Order.findById,
+      findOneAndUpdate: Order.findOneAndUpdate,
+      updateOne: Order.updateOne,
+      create: Order.create,
+    };
+    originals.PaymentSession = {
+      findOne: PaymentSession.findOne,
+      findOneAndUpdate: PaymentSession.findOneAndUpdate,
+      updateOne: PaymentSession.updateOne,
+    };
+    originals.Product = {
+      findOneAndUpdate: Product.findOneAndUpdate,
+      findByIdAndUpdate: Product.findByIdAndUpdate,
+    };
+    originals.Coupon = { findOneAndUpdate: Coupon.findOneAndUpdate };
+    originals.Counter = { findOneAndUpdate: Counter.findOneAndUpdate };
+
+    // Install deterministic in-memory stubs
+    User.findOne = (q) => {
+      const found = q?.email ? memUsers.get(String(q.email).toLowerCase()) || null : null;
+      return makeLeanWrap(found);
+    };
+    User.findById = (id) => {
+      const found = [...memUsers.values()].find((u) => String(u._id) === String(id)) || null;
+      return makeLeanWrap(found);
+    };
+    User.create = async (data) => makeUserInstance(data);
+
+    Order.findOne = (q) => {
+      let found = null;
+      for (const ord of memOrders.values()) {
+        if (q?.orderId && ord.orderId === q.orderId) { found = ord; break; }
+        if (q?.$or) {
+          const hit = q.$or.some((cond) =>
+            (cond['payment.razorpay_payment_id'] && ord.payment?.razorpay_payment_id === cond['payment.razorpay_payment_id']) ||
+            (cond['payment.razorpay_order_id'] && ord.payment?.razorpay_order_id === cond['payment.razorpay_order_id'])
+          );
+          if (hit) { found = ord; break; }
+        }
+        if (q?.shiprocketOrderId && ord.shiprocketOrderId === q.shiprocketOrderId) { found = ord; break; }
+      }
+      return makeLeanWrap(found);
+    };
+    Order.findById = (id) => {
+      const found = [...memOrders.values()].find((o) => String(o._id) === String(id)) || null;
+      return makeLeanWrap(found);
+    };
+    Order.create = async (data) => makeOrderInstance(data);
+    Order.findOneAndUpdate = async (filter, update) => {
+      const ord = filter?.orderId ? memOrders.get(filter.orderId) : null;
+      if (!ord) return null;
+      if (filter.notifiedStatuses?.$ne && (ord.notifiedStatuses || []).includes(filter.notifiedStatuses.$ne)) {
+        return null;
+      }
+      if (filter.status?.$ne && ord.status === filter.status.$ne) return null;
+      if (filter.stockRestored?.$ne === true && ord.stockRestored === true) return null;
+      if (update.$addToSet?.notifiedStatuses) {
+        ord.notifiedStatuses = ord.notifiedStatuses || [];
+        if (!ord.notifiedStatuses.includes(update.$addToSet.notifiedStatuses)) {
+          ord.notifiedStatuses.push(update.$addToSet.notifiedStatuses);
+        }
+      }
+      if (update.$set) {
+        Object.assign(ord, update.$set);
+      }
+      return ord;
+    };
+    Order.updateOne = async (filter, update) => {
+      const ord = filter?.orderId ? memOrders.get(filter.orderId) : null;
+      if (!ord) return { modifiedCount: 0 };
+      if (update.$pull?.notifiedStatuses) {
+        ord.notifiedStatuses = (ord.notifiedStatuses || []).filter((s) => s !== update.$pull.notifiedStatuses);
+      }
+      if (update.$set) Object.assign(ord, update.$set);
+      return { modifiedCount: 1 };
+    };
+
+    PaymentSession.findOne = (q) => {
+      let found = null;
+      for (const s of memSessions.values()) {
+        if ((q?.razorpayOrderId && s.razorpayOrderId === q.razorpayOrderId) ||
+            (q?.sessionId && s.sessionId === q.sessionId)) {
+          found = s;
+          break;
+        }
+      }
+      return makeLeanWrap(found);
+    };
+    PaymentSession.findOneAndUpdate = async (filter, update) => {
+      const s = [...memSessions.values()].find((x) =>
+        x.razorpayOrderId === filter.razorpayOrderId &&
+        (!filter.status?.$in || filter.status.$in.includes(x.status)) &&
+        (filter.orderId !== null || x.orderId === null)
+      );
+      if (!s) return null;
+      if (update.$set) Object.assign(s, update.$set);
+      return s;
+    };
+    PaymentSession.updateOne = async (filter, update) => {
+      const s = [...memSessions.values()].find((x) =>
+        (filter._id && String(x._id) === String(filter._id)) ||
+        (filter.razorpayOrderId && x.razorpayOrderId === filter.razorpayOrderId)
+      );
+      if (s && update.$set) Object.assign(s, update.$set);
+      return { modifiedCount: s ? 1 : 0 };
+    };
+
+    Product.findOneAndUpdate = async (filter, update) => {
+      const p = memProducts.get(String(filter._id));
+      if (p && update.$inc?.stock) p.stock += update.$inc.stock;
+      return p || null;
+    };
+    Product.findByIdAndUpdate = async (id, update) => {
+      const p = memProducts.get(String(id));
+      if (p && update.$inc?.stock) p.stock += update.$inc.stock;
+      return p || null;
+    };
+    Coupon.findOneAndUpdate = async () => null;
+    Counter.findOneAndUpdate = async () => ({ _id: 'orderId', seq: ++memOrderSeq });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/users', userRouter);
+    app.use('/api/orders', orderRouter);
+    app.use('/api/shiprocket', shiprocketRouter);
+    testServer = http.createServer(app);
+    await new Promise((r) => testServer.listen(0, '127.0.0.1', r));
+  });
+
+  after(async () => {
+    emailService.setEmailTransportForTest(null);
+    emailService.setTransporterFactoryForTest(null);
+    emailService.resetEmailTransporter();
+    setRazorpayClientForTest(null);
+
+    if (testServer) await new Promise((r) => testServer.close(r));
+
+    for (const k of SMTP_ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+
+    if (readyStateDescriptor) Object.defineProperty(mongoose.connection, 'readyState', readyStateDescriptor);
+    else delete mongoose.connection.readyState;
+
+    Object.assign(User, originals.User);
+    Object.assign(Order, originals.Order);
+    Object.assign(PaymentSession, originals.PaymentSession);
+    Object.assign(Product, originals.Product);
+    Object.assign(Coupon, originals.Coupon);
+    Object.assign(Counter, originals.Counter);
+  });
+
+  beforeEach(() => {
+    emailService.setEmailTransportForTest(null);
+    emailService.setTransporterFactoryForTest(null);
+    emailService.resetEmailTransporter();
+    memUsers.clear();
+    memOrders.clear();
+    memSessions.clear();
+    memProducts.clear();
+  });
+
+  it('reuses a single singleton module between emailService.js and legacy email.js', () => {
+    assert.strictEqual(emailService, emailCompat);
+    assert.equal(typeof emailService.verifySmtpConnection, 'function');
+    assert.equal(typeof emailService.sendOrderConfirmationEmail, 'function');
+    assert.equal(typeof emailService.sendPasswordResetOtpEmail, 'function');
+  });
+
+  it('parses SMTP env vars cleanly including SMTP_SECURE and EMAIL_FROM normalization', () => {
+    process.env.SMTP_HOST = 'smtp.gmail.com';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_SECURE = 'false';
+    process.env.SMTP_USER = 'bakery@gmail.com';
+    process.env.SMTP_PASSWORD = 'app-password-16ch';
+    process.env.EMAIL_FROM = 'Swamy Bakery bakery@gmail.com';
+
+    const cfg = emailService.getSmtpConfig();
+    assert.equal(cfg.configured, true);
+    assert.equal(cfg.host, 'smtp.gmail.com');
+    assert.equal(cfg.port, 587);
+    assert.equal(cfg.secure, false);
+    assert.equal(cfg.from, 'Swamy Bakery <bakery@gmail.com>');
+
+    process.env.SMTP_SECURE = 'true';
+    assert.equal(emailService.getSmtpConfig().secure, true);
+
+    const summary = emailService.getPublicSmtpSummary();
+    assert.equal('pass' in summary, false);
+    assert.equal('user' in summary, false);
+  });
+
+  it('verifies real Nodemailer SMTP connection and delivers HTML + text email over loopback mock SMTP', async () => {
+    const mockSmtp = createMockSmtpServer();
+    const port = await mockSmtp.start();
+    try {
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = String(port);
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'swamy-test@example.com';
+      process.env.SMTP_PASSWORD = 'my-secret-app-password-999';
+      process.env.EMAIL_FROM = 'Swamy Bakery <swamy-test@example.com>';
+      process.env.ALLOW_LIVE_SMTP_IN_TEST = 'true';
+
+      const verifyRes = await emailService.verifySmtpConnection();
+      assert.equal(verifyRes.ok, true);
+      assert.equal(verifyRes.configured, true);
+      assert.equal(verifyRes.host, '127.0.0.1');
+      assert.equal(verifyRes.port, port);
+      assert.equal(verifyRes.secure, false);
+
+      const sendRes = await emailService.sendPasswordResetOtpEmail({
+        to: 'customer@example.com',
+        name: 'Karthik',
+        otp: '482913',
+        expiresMinutes: 5,
+      });
+      assert.equal(sendRes.sent, true);
+      assert.ok(sendRes.messageId);
+      assert.equal(mockSmtp.received.length, 1);
+
+      const raw = mockSmtp.received[0].rawData;
+      assert.match(raw, /Content-Type: text\/plain/i);
+      assert.match(raw, /Content-Type: text\/html/i);
+      assert.match(raw, /Swamy Bakery/);
+      assert.match(raw, /482913/);
+      assert.match(raw, /#1F2A44/i);
+      assert.match(raw, /#FFFCF7/i);
+      assert.match(raw, /#C9962B/i);
+      assert.match(raw, /#D9480F/i);
+    } finally {
+      delete process.env.ALLOW_LIVE_SMTP_IN_TEST;
+      await mockSmtp.stop();
+    }
+  });
+
+  it('handles SMTP authentication failure cleanly without exposing SMTP_PASSWORD in errors or logs', async () => {
+    const secretPw = 'SUPER_SECRET_GOOGLE_APP_PASS_XYZ';
+    const mockSmtp = createMockSmtpServer({ rejectAuth: true });
+    const port = await mockSmtp.start();
+    const capturedLogs = [];
+    const origWarn = console.warn;
+    const origErr = console.error;
+    console.warn = (...args) => capturedLogs.push(args.join(' '));
+    console.error = (...args) => capturedLogs.push(args.join(' '));
+
+    try {
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = String(port);
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'swamy-test@example.com';
+      process.env.SMTP_PASSWORD = secretPw;
+      process.env.ALLOW_LIVE_SMTP_IN_TEST = 'true';
+
+      const verifyRes = await emailService.verifySmtpConnection();
+      assert.equal(verifyRes.ok, false);
+      assert.equal(verifyRes.errorCode, 'SMTP_AUTH_FAILED');
+
+      const sendRes = await emailService.sendMail({
+        to: 'customer@example.com',
+        subject: 'Auth failure test',
+        text: 'Hello',
+        html: '<p>Hello</p>',
+      });
+      assert.equal(sendRes.sent, false);
+      assert.equal(sendRes.errorCode, 'SMTP_AUTH_FAILED');
+
+      const allOutput = `${verifyRes.error} ${sendRes.error} ${capturedLogs.join(' ')}`;
+      assert.equal(allOutput.includes(secretPw), false, 'Plain SMTP_PASSWORD must never appear in errors/logs');
+      assert.equal(allOutput.includes(Buffer.from(secretPw).toString('base64')), false, 'Base64 SMTP_PASSWORD must never appear in errors/logs');
+    } finally {
+      console.warn = origWarn;
+      console.error = origErr;
+      delete process.env.ALLOW_LIVE_SMTP_IN_TEST;
+      await mockSmtp.stop();
+    }
+  });
+
+  it('handles unconfigured SMTP and connection timeouts gracefully without throwing', async () => {
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASSWORD;
+    const uncfg = await emailService.verifySmtpConnection();
+    assert.equal(uncfg.ok, false);
+    assert.equal(uncfg.configured, false);
+    assert.equal(uncfg.errorCode, 'SMTP_NOT_CONFIGURED');
+
+    const stallSmtp = createMockSmtpServer({ stallOnConnect: true });
+    const port = await stallSmtp.start();
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = String(port);
+      process.env.SMTP_SECURE = 'false';
+      process.env.SMTP_USER = 'u@example.com';
+      process.env.SMTP_PASSWORD = 'p';
+      process.env.SMTP_CONNECTION_TIMEOUT_MS = '1000';
+      process.env.SMTP_GREETING_TIMEOUT_MS = '1000';
+      process.env.ALLOW_LIVE_SMTP_IN_TEST = 'true';
+
+      const timedOut = await emailService.verifySmtpConnection();
+      assert.equal(timedOut.ok, false);
+      assert.ok(['SMTP_TIMEOUT', 'SMTP_CONNECTION_FAILED'].includes(timedOut.errorCode));
+    } finally {
+      console.warn = origWarn;
+      delete process.env.ALLOW_LIVE_SMTP_IN_TEST;
+      delete process.env.SMTP_CONNECTION_TIMEOUT_MS;
+      delete process.env.SMTP_GREETING_TIMEOUT_MS;
+      await stallSmtp.stop();
+    }
+  });
+
+  it('completes full password-reset OTP flow (generic response, hashed OTP, cooldown, no reuse, reset, SMTP failure)', async () => {
+    const email = 'reset.customer@example.com';
+    const initialPw = 'InitialPass#1';
+    const newPw = 'NewStrongPass#2';
+    const hashed = await bcrypt.hash(initialPw, 10);
+    makeUserInstance({ name: 'Anitha', email, phone: '9876543210', password: hashed });
+
+    const sent = [];
+    emailService.setEmailTransportForTest(async (msg) => {
+      sent.push(msg);
+      return { sent: true, messageId: `mock-${sent.length}` };
+    });
+
+    // 1. Unknown email returns generic response and sends 0 emails
+    const unknownRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email: 'nonexistent@example.com' });
+    assert.equal(unknownRes.status, 200);
+    assert.match(unknownRes.body.message, /If an account exists/i);
+    assert.equal(sent.length, 0);
+
+    // 2. SMTP failure clears OTP state and returns 503
+    emailService.setEmailTransportForTest(async () => ({ sent: false, errorCode: 'SMTP_AUTH_FAILED', error: 'SMTP down' }));
+    const failRes = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+    assert.equal(failRes.status, 503);
+    assert.equal(memUsers.get(email).passwordReset.otpHash, null);
+    assert.equal(memUsers.get(email).passwordReset.otpSentAt, null);
+
+    // 3. Valid forgot-password sends 6-digit OTP and stores only hash
+    emailService.setEmailTransportForTest(async (msg) => {
+      sent.push(msg);
+      return { sent: true, messageId: `mock-${sent.length}` };
+    });
+    const reqOtp = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+    assert.equal(reqOtp.status, 200);
+    assert.match(reqOtp.body.message, /If an account exists/i);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, email);
+    const otpMatch = sent[0].text.match(/\b(\d{6})\b/);
+    assert.ok(otpMatch, '6-digit OTP should be delivered');
+    const otp = otpMatch[1];
+
+    const userDoc = memUsers.get(email);
+    assert.ok(userDoc.passwordReset.otpHash);
+    assert.notEqual(userDoc.passwordReset.otpHash, otp);
+    assert.ok(userDoc.passwordReset.otpExpiresAt.getTime() > Date.now());
+
+    // 4. Resend rate limiting (60s cooldown) enforced
+    const earlyResend = await httpReq(testServer, 'POST', '/api/users/forgot-password', { email });
+    assert.equal(earlyResend.status, 429);
+    assert.equal(sent.length, 1);
+
+    // 5. Wrong OTP rejected
+    const wrongOtp = await httpReq(testServer, 'POST', '/api/users/verify-reset-otp', {
+      email,
+      otp: otp === '111111' ? '222222' : '111111',
+    });
+    assert.equal(wrongOtp.status, 400);
+
+    // 5b. Expired OTP rejected & cleared, then re-issued cleanly
+    const origExpiry = memUsers.get(email).passwordReset.otpExpiresAt;
+    const origHash = memUsers.get(email).passwordReset.otpHash;
+    memUsers.get(email).passwordReset.otpExpiresAt = new Date(Date.now() - 1000);
+    const expiredRes = await httpReq(testServer, 'POST', '/api/users/verify-reset-otp', { email, otp });
+    assert.equal(expiredRes.status, 400);
+    assert.match(expiredRes.body.message, /expired/i);
+    assert.equal(memUsers.get(email).passwordReset.otpHash, null);
+    // Restore active OTP to continue end-to-end verification
+    memUsers.get(email).passwordReset.otpHash = origHash;
+    memUsers.get(email).passwordReset.otpExpiresAt = origExpiry;
+
+    // 6. Valid OTP verified -> issues single-use resetToken & clears OTP
+    const verifyOk = await httpReq(testServer, 'POST', '/api/users/verify-reset-otp', { email, otp });
+    assert.equal(verifyOk.status, 200);
+    assert.ok(verifyOk.body.resetToken);
+    assert.equal(memUsers.get(email).passwordReset.otpHash, null);
+
+    // 7. Reusing same OTP rejected
+    const reuseOtp = await httpReq(testServer, 'POST', '/api/users/verify-reset-otp', { email, otp });
+    assert.equal(reuseOtp.status, 400);
+
+    // 8. Reset password succeeds, bumps tokenVersion, clears resetToken, sends confirmation email
+    const resetOk = await httpReq(testServer, 'POST', '/api/users/reset-password', {
+      email,
+      resetToken: verifyOk.body.resetToken,
+      newPassword: newPw,
+      confirmPassword: newPw,
+    });
+    assert.equal(resetOk.status, 200);
+    assert.equal(memUsers.get(email).tokenVersion, 1);
+    await flushAsync();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].subject, /Password Was Reset/i);
+
+    // 9. Reusing resetToken rejected
+    const reuseToken = await httpReq(testServer, 'POST', '/api/users/reset-password', {
+      email,
+      resetToken: verifyOk.body.resetToken,
+      newPassword: 'AnotherStrong#3',
+      confirmPassword: 'AnotherStrong#3',
+    });
+    assert.equal(reuseToken.status, 400);
+
+    // 10. Login works with new password & fails with old password
+    const oldLogin = await httpReq(testServer, 'POST', '/api/users/login', { email, password: initialPw });
+    assert.equal(oldLogin.status, 401);
+    const newLogin = await httpReq(testServer, 'POST', '/api/users/login', { email, password: newPw });
+    assert.equal(newLogin.status, 200);
+    assert.ok(newLogin.body.token);
+  });
+
+  it('sends order confirmation ONLY after verified payment, prevents duplicate webhook emails, and handles shipped/delivered/cancelled', async () => {
+    const sent = [];
+    emailService.setEmailTransportForTest(async (msg) => {
+      sent.push(msg);
+      return { sent: true, messageId: `ord-${sent.length}` };
+    });
+
+    // 1. Unpaid / pending order MUST NEVER receive confirmation email
+    const unpaid = makeOrderInstance({
+      orderId: 'SWM-UNPAID-1',
+      status: 'pending',
+      payment: { method: 'online', status: 'pending' },
+      address: { firstName: 'Ravi', email: 'ravi@example.com', line1: 'Main Rd', city: 'Neyyoor', pincode: '629802' },
+      items: [{ name: 'Spicy Mixture', weight: '250g', qty: 1, price: 100 }],
+      subtotal: 100, deliveryCharge: 79, total: 179,
+    });
+    const unpaidRes = await emailService.sendOrderConfirmationEmail(unpaid);
+    assert.equal(unpaidRes.sent, false);
+    assert.equal(unpaidRes.skipped, true);
+    assert.equal(sent.length, 0);
+
+    // 2. Verified Razorpay payment finalization sends Order Confirmation asynchronously
+    const prodId = new mongoose.Types.ObjectId();
+    memProducts.set(String(prodId), { _id: prodId, name: 'Banana Chips', stock: 50 });
+    const session = {
+      _id: new mongoose.Types.ObjectId(),
+      sessionId: 'PS-EMAIL-TEST-1',
+      razorpayOrderId: 'order_email_test_1',
+      status: 'created',
+      orderId: null,
+      isOrphanPayment: false,
+      mode: 'test',
+      items: [{ id: String(prodId), name: 'Banana Chips <Crispy>', weight: '500g', qty: 2, price: 300 }],
+      address: {
+        firstName: 'Meena', lastName: 'K', phone: '9876543210', email: 'meena@example.com',
+        line1: '12 Market Road', city: 'Neyyoor', state: 'Tamil Nadu', pincode: '629802',
+      },
+      subtotal: 600, discount: 60, couponCode: 'SWAMY10', deliveryCharge: 79, total: 619,
+    };
+    memSessions.set(session.sessionId, session);
+
+    const fin1 = await finalizePaidSession({
+      razorpayOrderId: 'order_email_test_1',
+      razorpayPaymentId: 'pay_email_test_1',
+      verifiedAmountPaise: 61900,
+      verifiedCurrency: 'INR',
+    });
+    assert.equal(fin1.alreadyConfirmed, false);
+    assert.equal(fin1.order.status, 'confirmed');
+    await flushAsync();
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, 'meena@example.com');
+    assert.match(sent[0].subject, new RegExp(`Order Confirmed.*${fin1.order.orderId}`));
+    assert.match(sent[0].html, /<!DOCTYPE html>/i);
+    assert.match(sent[0].html, /meta name="viewport"/i);
+    assert.match(sent[0].html, /#1F2A44/i);
+    assert.match(sent[0].html, /#FFFCF7/i);
+    assert.match(sent[0].html, /#C9962B/i);
+    assert.match(sent[0].html, /#D9480F/i);
+    assert.match(sent[0].html, /pay_email_test_1/);
+    assert.match(sent[0].html, /SWAMY10/);
+    assert.match(sent[0].html, /Banana Chips &lt;Crispy&gt;/);
+    assert.match(sent[0].html, /swamybakery3@gmail\.com/);
+
+    // 3. Duplicate webhook replay & concurrent confirmation calls send ZERO duplicate emails
+    const fin2 = await finalizePaidSession({
+      razorpayOrderId: 'order_email_test_1',
+      razorpayPaymentId: 'pay_email_test_1',
+      verifiedAmountPaise: 61900,
+      verifiedCurrency: 'INR',
+    });
+    assert.equal(fin2.alreadyConfirmed, true);
+    const [d1, d2] = await Promise.all([
+      emailService.sendOrderConfirmationEmail(fin1.order),
+      emailService.sendOrderConfirmationEmail(fin1.order),
+    ]);
+    assert.equal(d1.deduplicated, true);
+    assert.equal(d2.deduplicated, true);
+    await flushAsync();
+    assert.equal(sent.length, 1);
+
+    // 4. Admin updates order to 'shipped' -> sends Shipped email once
+    const adminUser = makeUserInstance({ name: 'Admin', email: 'admin@swamybakery.in', password: 'x', role: 'admin', tokenVersion: 0 });
+    const adminToken = jwt.sign({ id: String(adminUser._id), email: adminUser.email, role: 'admin', tv: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+
+    fin1.order.courierName = 'Delhivery';
+    fin1.order.awbCode = 'DLV987654321';
+    const shipRes = await httpReq(testServer, 'PUT', `/api/orders/${fin1.order.orderId}`, { status: 'shipped' }, { Authorization: `Bearer ${adminToken}` });
+    assert.equal(shipRes.status, 200);
+    await flushAsync();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].subject, /Has Been Shipped/i);
+    assert.match(sent[1].html, /Delhivery/);
+    assert.match(sent[1].html, /DLV987654321/);
+
+    // Duplicate shipped email prevented
+    const dupShip = await emailService.sendOrderShippedEmail(fin1.order);
+    assert.equal(dupShip.deduplicated, true);
+    assert.equal(sent.length, 2);
+
+    // 4b. Shiprocket webhook marks Out for Delivery -> sends Out for Delivery email once
+    const srOfd = await httpReq(
+      testServer,
+      'POST',
+      '/api/shiprocket/webhook',
+      { order_id: fin1.order.orderId, current_status: 'Out for Delivery', awb: 'DLV987654321', courier_name: 'Delhivery' },
+      { 'x-api-key': 'sr-email-test-token' }
+    );
+    assert.equal(srOfd.status, 200);
+    await flushAsync();
+    assert.equal(sent.length, 3);
+    assert.match(sent[2].subject, /Out for Delivery/i);
+
+    // 5. Shiprocket webhook marks Delivered -> sends Delivered email once (webhook retry sends 0 duplicates)
+    const srDeliv1 = await httpReq(
+      testServer,
+      'POST',
+      '/api/shiprocket/webhook',
+      { order_id: fin1.order.orderId, current_status: 'Delivered', awb: 'DLV987654321', courier_name: 'Delhivery' },
+      { 'x-api-key': 'sr-email-test-token' }
+    );
+    assert.equal(srDeliv1.status, 200);
+    await flushAsync();
+    assert.equal(sent.length, 4);
+    assert.match(sent[3].subject, /Delivered/i);
+
+    const srDelivRetry = await httpReq(
+      testServer,
+      'POST',
+      '/api/shiprocket/webhook',
+      { order_id: fin1.order.orderId, current_status: 'Delivered', awb: 'DLV987654321', courier_name: 'Delhivery' },
+      { 'x-api-key': 'sr-email-test-token' }
+    );
+    assert.equal(srDelivRetry.status, 200);
+    await flushAsync();
+    assert.equal(sent.length, 4);
+
+    // 6. Admin cancels another paid order -> processes refund and sends Order Cancelled email once
+    setRazorpayClientForTest({
+      payments: {
+        refund: async () => ({ id: 'rfnd_test_999' }),
+      },
+    });
+    const cancelOrd = makeOrderInstance({
+      orderId: 'SWM-CANCEL-EMAIL-1',
+      status: 'confirmed',
+      payment: { method: 'online', status: 'paid', razorpay_payment_id: 'pay_cancel_1' },
+      address: { firstName: 'Suresh', email: 'suresh@example.com', line1: 'Road 1', city: 'Neyyoor', pincode: '629802' },
+      items: [{ id: String(prodId), name: 'Banana Chips', weight: '250g', qty: 1, price: 150 }],
+      subtotal: 150, deliveryCharge: 79, total: 229,
+    });
+    const cancelRes1 = await httpReq(testServer, 'PUT', `/api/orders/${cancelOrd.orderId}`, { status: 'cancelled' }, { Authorization: `Bearer ${adminToken}` });
+    assert.equal(cancelRes1.status, 200);
+    await flushAsync();
+    assert.equal(sent.length, 5);
+    assert.match(sent[4].subject, /Cancelled/i);
+    assert.match(sent[4].html, /rfnd_test_999/);
+    assert.match(sent[4].html, /₹229/);
+
+    // Repeat cancel does NOT send duplicate email
+    const cancelRes2 = await httpReq(testServer, 'PUT', `/api/orders/${cancelOrd.orderId}`, { status: 'cancelled' }, { Authorization: `Bearer ${adminToken}` });
+    assert.equal(cancelRes2.status, 200);
+    assert.equal(cancelRes2.body.alreadyCancelled, true);
+    await flushAsync();
+    assert.equal(sent.length, 5);
+  });
+
+  it('never reverses successful payment or blocks order creation when SMTP fails, and allows retry after recovery', async () => {
+    emailService.setEmailTransportForTest(async () => {
+      throw Object.assign(new Error('Invalid login'), { code: 'EAUTH', responseCode: 535 });
+    });
+
+    const prodId = new mongoose.Types.ObjectId();
+    memProducts.set(String(prodId), { _id: prodId, name: 'Thenkuzhal', stock: 30 });
+    const session = {
+      _id: new mongoose.Types.ObjectId(),
+      sessionId: 'PS-SMTP-FAIL-1',
+      razorpayOrderId: 'order_smtp_fail_1',
+      status: 'created',
+      orderId: null,
+      isOrphanPayment: false,
+      mode: 'test',
+      items: [{ id: String(prodId), name: 'Thenkuzhal', weight: '250g', qty: 2, price: 75 }],
+      address: {
+        firstName: 'Divya', phone: '9876543210', email: 'divya@example.com',
+        line1: 'Temple St', city: 'Neyyoor', state: 'Tamil Nadu', pincode: '629802',
+      },
+      subtotal: 150, discount: 0, deliveryCharge: 79, total: 229,
+    };
+    memSessions.set(session.sessionId, session);
+
+    // Order finalization MUST succeed despite SMTP throwing EAUTH
+    const fin = await finalizePaidSession({
+      razorpayOrderId: 'order_smtp_fail_1',
+      razorpayPaymentId: 'pay_smtp_fail_1',
+      verifiedAmountPaise: 22900,
+      verifiedCurrency: 'INR',
+    });
+    assert.equal(fin.order.status, 'confirmed');
+    assert.equal(fin.order.payment.status, 'paid');
+    await flushAsync();
+
+    // Order remains intact and marker was released so recovery retry succeeds
+    assert.equal(memOrders.get(fin.order.orderId).status, 'confirmed');
+    assert.equal(memOrders.get(fin.order.orderId).notifiedStatuses.includes('email:confirmed'), false);
+
+    const recovered = [];
+    emailService.setEmailTransportForTest(async (msg) => {
+      recovered.push(msg);
+      return { sent: true, messageId: 'recovered-1' };
+    });
+    const retryRes = await emailService.sendOrderConfirmationEmail(fin.order);
+    assert.equal(retryRes.sent, true);
+    assert.equal(recovered.length, 1);
+    assert.equal(memOrders.get(fin.order.orderId).notifiedStatuses.includes('email:confirmed'), true);
+  });
+});

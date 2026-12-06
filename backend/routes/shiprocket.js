@@ -17,6 +17,7 @@ const {
 } = require('../services/shiprocket');
 const { sendOrderStatusPush } = require('../services/push');
 const { sendAdminAlert } = require('../services/adminPush');
+const { dispatchOrderEmailAsync } = require('../services/emailService');
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -221,6 +222,7 @@ router.post('/webhook', async (req, res) => {
     await order.save();
     if (order.status !== oldStatus) {
       sendOrderStatusPush(order).catch(() => {});
+      dispatchOrderEmailAsync(order);
       sendAdminAlert({
         type: 'shiprocketUpdate',
         title: `Shiprocket Update #${order.orderId}`,

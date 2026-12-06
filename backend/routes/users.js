@@ -9,7 +9,7 @@ const Order      = require('../models/Order');
 const { auth, isAdmin } = require('../middleware/auth');
 const requireDb = require('../middleware/dbReady');
 const { logSecurityEvent } = require('../services/securityLogger');
-const { sendPasswordResetOtpEmail, sendPasswordChangedEmail } = require('../services/email');
+const { sendPasswordResetOtpEmail, sendPasswordChangedEmail } = require('../services/emailService');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_EXPIRY_MS = 5 * 60 * 1000;        // 5 minutes
